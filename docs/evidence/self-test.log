@@ -1,0 +1,6 @@
+02:18:16.742 [INFO] ==== 屏中屏 Screenception 启动 ==== args=--self-test 0 --auto-exit 8 --log C:\PROJECTS\screenception\docs\evidence\self-test.log
+02:18:16.973 [INFO] DDA 创建成功: [0] \\.\DISPLAY2 1920x1080 @(0,0) PRIMARY | monitor=0x26CD214B | NVIDIA GeForce GTX 1070 featureLevel=Level_11_0
+02:18:16.976 [INFO] 窗口 1920x1080 @ (0,0), swapchain 已创建
+02:18:17.477 [WARN] GUARD_TRIGGERED: viewer 窗口与捕获输出在同一块显示器上，已停止捕获（自环/套娃）
+02:18:17.534 [INFO] 窗口关闭 frames=30 timeouts=7 guard=True exitCode=0
+02:18:17.585 [INFO] ==== 退出 exitCode=0 ====

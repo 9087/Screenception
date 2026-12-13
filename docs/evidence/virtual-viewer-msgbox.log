@@ -1,0 +1,15 @@
+02:21:34.792 [INFO] ==== 屏中屏 Screenception 启动 ==== args=--viewer 2 --on \\.\DISPLAY1 --fullscreen --auto-exit 22 --log C:\PROJECTS\screenception\docs\evidence\virtual-viewer-msgbox.log
+02:21:35.043 [INFO] DDA 创建成功: [2] \\.\DISPLAY8 1920x1080 @(3840,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070 featureLevel=Level_11_0
+02:21:35.045 [INFO] 窗口 1920x1080 @ (1920,0), swapchain 已创建
+02:21:36.877 [INFO] frames=2 fps≈1.0 timeouts=63 avgAcquire=15.64ms
+02:21:38.003 [INFO] frames=27 fps≈8.4 timeouts=90 avgAcquire=15.60ms
+02:21:39.004 [INFO] frames=75 fps≈17.8 timeouts=99 avgAcquire=15.75ms
+02:21:40.019 [INFO] frames=88 fps≈16.9 timeouts=127 avgAcquire=15.61ms
+02:21:41.036 [INFO] frames=148 fps≈23.7 timeouts=129 avgAcquire=15.80ms
+02:21:42.053 [INFO] frames=203 fps≈28.0 timeouts=136 avgAcquire=15.71ms
+02:21:43.270 [INFO] frames=211 fps≈24.9 timeouts=175 avgAcquire=15.63ms
+02:21:44.337 [INFO] frames=242 fps≈25.4 timeouts=195 avgAcquire=15.67ms
+02:21:45.454 [INFO] frames=265 fps≈24.9 timeouts=225 avgAcquire=15.72ms
+02:21:56.821 [INFO] 到达 auto-exit=22s，退出
+02:21:56.835 [INFO] 窗口关闭 frames=288 timeouts=614 guard=False exitCode=0
+02:21:56.859 [INFO] ==== 退出 exitCode=0 ====

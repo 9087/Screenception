@@ -1,0 +1,6 @@
+02:29:56.987 [INFO] ==== 屏中屏 Screenception 启动 ==== args=--viewer 0 --rect 200,80,900,600 --auto-exit 8 --log C:\PROJECTS\screenception\docs\evidence\windowed-physical.log
+02:29:57.207 [INFO] DDA 创建成功: [0] \\.\DISPLAY1 1920x1080 @(0,0) PRIMARY | monitor=0x1F280847 | NVIDIA GeForce GTX 1070 featureLevel=Level_11_0
+02:29:57.217 [INFO] 窗口 884x561 @ (200,80), swapchain 已创建, 缩放渲染就绪
+02:29:57.709 [WARN] GUARD_TRIGGERED: viewer 窗口与捕获输出在同一块显示器上，已停止捕获（自环/套娃）
+02:29:57.733 [INFO] 窗口关闭 frames=30 timeouts=2 guard=True exitCode=0
+02:29:57.757 [INFO] ==== 退出 exitCode=0 ====

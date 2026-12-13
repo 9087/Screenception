@@ -1,0 +1,9 @@
+﻿# build outputs
+bin/
+bin*/
+obj/
+obj*/
+publish/
+publish_output/
+publish*/
+*.zip

@@ -1,0 +1,58 @@
+﻿**********************
+Windows PowerShell 脚本开始
+开始时间: 20261213022005
+用户名: DESKTOP-CT1QALE\吴志伟
+RunAs 用户: DESKTOP-CT1QALE\吴志伟
+配置名称: 
+计算机: DESKTOP-CT1QALE (Microsoft Windows NT 10.0.22631.0)
+主机应用程序: C:\WINDOWS\System32\WindowsPowerShell\v1.0\powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\PROJECTS\screenception\tools\vdd\install-vdd.ps1 -LogPath C:\PROJECTS\screenception\tools\vdd\install.log
+进程 ID: 31820
+PSVersion: 5.1.22621.6133
+PSEdition: Desktop
+PSCompatibleVersions: 1.0, 2.0, 3.0, 4.0, 5.0, 5.1.22621.6133
+BuildVersion: 10.0.22621.6133
+CLRVersion: 4.0.30319.42000
+WSManStackVersion: 3.0
+PSRemotingProtocolVersion: 2.3
+SerializationVersion: 1.1.0.1
+**********************
+=== install begin 2026-12-13T02:20:05.3715455+08:00 ===
+admin=True
+nefconc: True | inf: True | cat: True
+config copied to C:\VirtualDisplayDriver\vdd_settings.xml
+--- pnputil add-driver ---
+pnputil: Microsoft PnP 工具
+pnputil:
+pnputil: 正在添加驱动程序包:  MttVDD.inf
+pnputil: 已成功添加驱动程序程序包。
+pnputil: 发布名称:         oem85.inf
+pnputil:
+pnputil: 驱动程序包总数:  1
+pnputil: 已添加驱动程序包数:  1
+--- nefconc install (create root device + install driver) ---
+nefconc: 2026-12-12T18:20:09Z INFO Device and driver installed successfully
+=== display adapters ===
+
+Status  FriendlyName                     InstanceId                                                    
+------  ------------                     ----------                                                    
+OK      Todesk Virtual Display Adapter   ROOT\DISPLAY\0000                                             
+OK      Virtual Display Driver           ROOT\DISPLAY\0001                                             
+Unknown Microsoft Remote Display Adapter SWD\REMOTEDISPLAYENUM\RDPIDD_INDIRECTDISPLAY&SESSIONID_0001   
+OK      NVIDIA GeForce GTX 1070          PCI\VEN_10DE&DEV_1B81&SUBSYS_62763842&REV_A1\4&256A0AA8&0&0008
+=== monitors ===
+
+Status  FriendlyName                  InstanceId                                
+------  ------------                  ----------                                
+OK      Generic Monitor (DELL U2414H) DISPLAY\DELA0A4\5&1CC57374&0&UID4353      
+Unknown Generic Monitor               DISPLAY\DEFAULT_MONITOR\1&C528B8A&0&UID256
+OK      Generic Monitor (AW2521HFL)   DISPLAY\DELA17C\5&1CC57374&0&UID4358      
+Unknown Generic Monitor (AW2521HFL)   DISPLAY\DELA17A\1&8713BCA&0&UID0          
+Unknown Generic Monitor (AW2521HFL)   DISPLAY\DELA17A\5&1CC57374&0&UID4359      
+OK      Generic Monitor (VDD by MTT)  DISPLAY\MTT1337\1&15ECD195&0&UID256
+=== problem devices ===
+
+=== install end 2026-12-13T02:20:13.0993658+08:00 ===
+**********************
+Windows PowerShell 脚本结束
+结束时间: 20261213022013
+**********************

@@ -1,0 +1,8 @@
+ËùÔÚÎ»ÖÃ C:\PROJECTS\screenception\tools\demo-window.ps1:18 ×Ö·û: 15
++ ... abel.Text = "æˆ‘åœ¨è™šæ‹Ÿæ˜¾ç¤ºå™¨ä¸Šï¼`r`n`r`nç‰©ç†å±å¹•ä¸Šæ²¡æœ‰è¿™å—åŒºåŸŸã€‚`r`nä½ åªèƒ½é€šè¿‡ å±ä¸­å± 
+...
++                 ~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~~
+×Ö·û´®È±ÉÙÖÕÖ¹·û: "¡£
+    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException
+    + FullyQualifiedErrorId : TerminatorExpectedAtEndOfString
+ 

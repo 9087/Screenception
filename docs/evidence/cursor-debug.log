@@ -1,0 +1,9 @@
+02:41:45.913 [INFO] ==== 屏中屏启动 ==== args=--rect 120,60,1000,700 --auto-exit 18 --log C:\PROJECTS\screenception\docs\evidence\cursor-debug.log
+02:41:45.934 [INFO] 检测到虚拟显示器: [1] \\.\DISPLAY8 1920x1080 @(1920,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+02:41:46.051 [INFO] 托盘菜单已就绪
+02:41:46.099 [INFO] 虚拟屏当前模式: 1920x1080@60
+02:41:46.184 [INFO] DDA 创建成功: featureLevel=Level_11_0
+02:41:46.196 [INFO] 窗口已启动 1400x560，输出 [1] \\.\DISPLAY8 1920x1080 @(1920,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+02:42:00.674 [INFO] frames=10 fps≈0.7 timeouts=487 avgAcquire=13.54ms mode=1920x1080@60
+02:42:04.215 [INFO] 窗口关闭 frames=10 guard=False exitCode=0
+02:42:04.234 [INFO] ==== 退出 exitCode=0 ====

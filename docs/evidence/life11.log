@@ -1,0 +1,9 @@
+11:29:50.115 [INFO] ==== 屏中屏启动 ==== args=--rect 120,60,1000,700 --log C:\PROJECTS\screenception\docs\evidence\life11.log
+11:29:50.138 [INFO] 检测到虚拟显示器: [2] \\.\DISPLAY8 1920x1080 @(3840,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+11:29:50.270 [INFO] 托盘菜单已就绪
+11:29:50.313 [INFO] 虚拟屏当前模式: 1920x1080@60
+11:29:50.395 [INFO] DDA 创建成功: featureLevel=Level_11_0
+11:29:50.410 [INFO] 窗口已启动 1000x700，输出 [2] \\.\DISPLAY8 1920x1080 @(3840,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+11:29:55.994 [INFO] 活动 path 数=3，其中虚拟屏 path=0，虚拟设备名=[\\.\DISPLAY8,\\.\DISPLAY9,\\.\DISPLAY10,\\.\DISPLAY11]
+11:29:55.994 [INFO] 窗口关闭 frames=10 guard=False exitCode=0
+11:29:56.005 [INFO] ==== 退出 exitCode=0 ====

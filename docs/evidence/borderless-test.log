@@ -1,0 +1,12 @@
+02:46:57.030 [INFO] ==== 屏中屏启动 ==== args=--rect 120,60,1000,700 --auto-exit 12 --log C:\PROJECTS\screenception\docs\evidence\borderless-test.log
+02:46:57.052 [INFO] 检测到虚拟显示器: [1] \\.\DISPLAY8 1920x1080 @(1920,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+02:46:57.167 [INFO] 托盘菜单已就绪
+02:46:57.212 [INFO] 虚拟屏当前模式: 1920x1080@60
+02:46:57.287 [INFO] DDA 创建成功: featureLevel=Level_11_0
+02:46:57.298 [INFO] 窗口已启动 1000x700，输出 [1] \\.\DISPLAY8 1920x1080 @(1920,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+02:46:57.303 [INFO] cursor: visible=True pos=(960,1040) size=32x32 hot=(0,0)
+02:46:57.337 [INFO] cursor: visible=True pos=(960,1040) size=32x32 hot=(0,0)
+02:46:57.368 [INFO] cursor: visible=True pos=(960,1040) size=32x32 hot=(0,0)
+02:47:00.706 [INFO] frames=2 fps≈0.6 timeouts=111 avgAcquire=6.97ms mode=1920x1080@60
+02:47:09.323 [INFO] 窗口关闭 frames=2 guard=False exitCode=0
+02:47:09.344 [INFO] ==== 退出 exitCode=0 ====

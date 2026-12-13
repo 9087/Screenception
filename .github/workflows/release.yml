@@ -1,0 +1,74 @@
+﻿name: Release
+
+on:
+  push:
+    branches:
+      - main
+      - master
+  workflow_dispatch:
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup .NET
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '9.0.x'
+
+      - name: Restore dependencies
+        run: dotnet restore Screenception.sln
+
+      - name: Publish
+        run: dotnet publish src/Screenception.Wpf/Screenception.Wpf.csproj -c Release -o publish_output --nologo
+
+      - name: Create ZIP archive
+        shell: pwsh
+        run: |
+          $zipName = "Screenception-win-x64.zip"
+          Compress-Archive -Path "publish_output\*" -DestinationPath $zipName -Force
+
+      - name: Set current time for asset name
+        id: get_time
+        shell: pwsh
+        run: |
+          $current_time = (Get-Date).ToUniversalTime().AddHours(8).ToString('yyyy-MM-dd HH:mm:ss') + ' GMT+8'
+          $current_short_time = (Get-Date).ToUniversalTime().AddHours(8).ToString('yyyyMMdd-HHmmss')
+          echo "current_time=$current_time" >> $env:GITHUB_OUTPUT
+          echo "current_short_time=$current_short_time" >> $env:GITHUB_OUTPUT
+
+      - name: Delete previous latest release
+        uses: dev-drprasad/delete-tag-and-release@v1.1
+        with:
+          tag_name: latest
+          delete_release: true
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Create or update Release
+        id: create_or_update_release
+        uses: GongT/actions-recreate-release@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: latest
+          release_name: Latest
+          body: |
+            Latest build (${{ steps.get_time.outputs.current_time }}) from ${{ github.ref_name }}.
+          draft: false
+          prerelease: false
+
+      - name: Upload Release Asset
+        uses: actions/upload-release-asset@v1
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          upload_url: ${{ steps.create_or_update_release.outputs.upload_url }}
+          asset_path: ./Screenception-win-x64.zip
+          asset_name: Screenception-${{ steps.get_time.outputs.current_short_time }}.zip
+          asset_content_type: application/zip

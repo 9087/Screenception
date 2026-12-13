@@ -1,0 +1,20 @@
+02:20:28.940 [INFO] ==== 屏中屏 Screenception 启动 ==== args=--viewer 2 --on \\.\DISPLAY1 --fullscreen --auto-exit 25 --log C:\PROJECTS\screenception\docs\evidence\virtual-viewer.log
+02:20:29.178 [INFO] DDA 创建成功: [2] \\.\DISPLAY8 1920x1080 @(3840,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070 featureLevel=Level_11_0
+02:20:29.180 [INFO] 窗口 1920x1080 @ (1920,0), swapchain 已创建
+02:20:31.330 [INFO] frames=2 fps≈0.8 timeouts=71 avgAcquire=14.10ms
+02:20:36.588 [INFO] frames=19 fps≈2.5 timeouts=250 avgAcquire=12.96ms
+02:20:37.754 [INFO] frames=23 fps≈2.6 timeouts=290 avgAcquire=11.87ms
+02:20:42.430 [INFO] frames=28 fps≈2.1 timeouts=456 avgAcquire=13.05ms
+02:20:43.524 [INFO] frames=34 fps≈2.3 timeouts=491 avgAcquire=12.69ms
+02:20:44.621 [INFO] frames=54 fps≈3.4 timeouts=519 avgAcquire=13.47ms
+02:20:45.637 [INFO] frames=102 fps≈6.1 timeouts=527 avgAcquire=14.68ms
+02:20:46.639 [INFO] frames=161 fps≈9.1 timeouts=530 avgAcquire=15.01ms
+02:20:47.643 [INFO] frames=184 fps≈9.8 timeouts=554 avgAcquire=14.99ms
+02:20:48.654 [INFO] frames=223 fps≈11.3 timeouts=569 avgAcquire=15.06ms
+02:20:49.686 [INFO] frames=257 fps≈12.4 timeouts=588 avgAcquire=15.27ms
+02:20:50.885 [INFO] frames=292 fps≈13.3 timeouts=614 avgAcquire=15.12ms
+02:20:51.895 [INFO] frames=298 fps≈13.0 timeouts=650 avgAcquire=15.03ms
+02:20:52.905 [INFO] frames=359 fps≈15.0 timeouts=654 avgAcquire=15.00ms
+02:20:53.966 [INFO] 到达 auto-exit=25s，退出
+02:20:53.983 [INFO] 窗口关闭 frames=365 timeouts=687 guard=False exitCode=0
+02:20:53.998 [INFO] ==== 退出 exitCode=0 ====

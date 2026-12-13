@@ -1,0 +1,11 @@
+10:24:59.629 [INFO] ==== 屏中屏启动 ==== args=--rect 120,60,1000,700 --log C:\PROJECTS\screenception\docs\evidence\lifecycle3.log
+10:24:59.651 [INFO] 检测到虚拟显示器: [2] \\.\DISPLAY8 1920x1080 @(3840,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+10:24:59.653 [WARN] 恢复拓扑失败 rc=87，尝试按扩展模式接入
+10:24:59.655 [INFO] 尝试扩展模式接入虚拟屏 rc=87
+10:24:59.775 [INFO] 托盘菜单已就绪
+10:24:59.811 [INFO] 虚拟屏当前模式: 1920x1080@60
+10:24:59.895 [INFO] DDA 创建成功: featureLevel=Level_11_0
+10:24:59.907 [INFO] 窗口已启动 1000x700，输出 [2] \\.\DISPLAY8 1920x1080 @(3840,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+10:25:04.687 [INFO] 显示拓扑中未发现虚拟屏，无需断开
+10:25:04.688 [INFO] 窗口关闭 frames=10 guard=False exitCode=0
+10:25:04.698 [INFO] ==== 退出 exitCode=0 ====

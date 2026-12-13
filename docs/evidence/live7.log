@@ -1,0 +1,8 @@
+03:03:21.347 [INFO] ==== 屏中屏启动 ==== args=--rect 120,60,1000,700 --log C:\PROJECTS\screenception\docs\evidence\live7.log
+03:03:21.368 [INFO] 检测到虚拟显示器: [1] \\.\DISPLAY8 1920x1080 @(1920,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+03:03:21.486 [INFO] 托盘菜单已就绪
+03:03:21.526 [INFO] 虚拟屏当前模式: 1920x1080@60
+03:03:21.602 [INFO] DDA 创建成功: featureLevel=Level_11_0
+03:03:21.614 [INFO] 窗口已启动 1000x700，输出 [1] \\.\DISPLAY8 1920x1080 @(1920,0) | monitor=0x61801F18 | NVIDIA GeForce GTX 1070
+03:03:34.608 [INFO] frames=8 fps≈0.6 timeouts=436 avgAcquire=14.13ms mode=1920x1080@60
+03:04:17.143 [INFO] frames=9 fps≈0.2 timeouts=1830 avgAcquire=17.62ms mode=1920x1080@60
