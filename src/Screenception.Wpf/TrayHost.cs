@@ -46,6 +46,7 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(exit);
         _tray.ContextMenu = menu;
         window.ContextMenuRequested = ShowMenuAtMouse;
+        menu.Closed += (_, _) => ResetMenuPlacement();
         _tray.TrayMouseDoubleClick += (_, _) =>
         {
             if (window.IsVisible) window.Hide(); else { window.Show(); window.Activate(); }
@@ -53,14 +54,35 @@ public sealed class TrayHost : IDisposable
         log.Info("WPF tray ready");
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern bool GetCursorPos(out NativePoint p);
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)]
+    private struct NativePoint { public int X, Y; }
+
     /// <summary>在鼠标当前位置弹出同一个菜单（窗口内右键）。</summary>
     public void ShowMenuAtMouse()
     {
         try
         {
+            if (!GetCursorPos(out var p)) return;
+            var pt = _window.PointFromScreen(new System.Windows.Point(p.X, p.Y));
             _menu.PlacementTarget = _window;
-            _menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            _menu.Placement = System.Windows.Controls.Primitives.PlacementMode.RelativePoint;
+            _menu.HorizontalOffset = pt.X;
+            _menu.VerticalOffset = pt.Y;
             _menu.IsOpen = true;
+        }
+        catch { }
+    }
+
+    private void ResetMenuPlacement()
+    {
+        try
+        {
+            _menu.PlacementTarget = null;
+            _menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            _menu.HorizontalOffset = 0;
+            _menu.VerticalOffset = 0;
         }
         catch { }
     }
@@ -72,6 +94,7 @@ public sealed class TrayHost : IDisposable
 
     public void Dispose() => _tray.Dispose();
 }
+
 
 
 
