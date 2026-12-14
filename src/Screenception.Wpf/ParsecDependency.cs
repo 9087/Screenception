@@ -32,7 +32,7 @@ public static class ParsecDependency
     }
 
     /// <summary>把目标尺寸写入 Parsec VDD 的槽 0（只用一个槽）。</summary>
-    public static bool WriteCustomResolution(int width, int height, Log log)
+    public static bool WriteCustomResolution(int width, int height, int hz, Log log)
     {
         try
         {
@@ -42,8 +42,8 @@ public static class ParsecDependency
             if (key is null) return false;
             key.SetValue("width", width, Microsoft.Win32.RegistryValueKind.DWord);
             key.SetValue("height", height, Microsoft.Win32.RegistryValueKind.DWord);
-            key.SetValue("hz", 60, Microsoft.Win32.RegistryValueKind.DWord);
-            log.Info($"custom resolution slot0 written: {width}x{height}@60");
+            key.SetValue("hz", hz, Microsoft.Win32.RegistryValueKind.DWord);
+            log.Info($"custom resolution slot0 written: {width}x{height}@{hz}");
             return true;
         }
         catch (Exception ex)
@@ -85,6 +85,8 @@ public static class ParsecDependency
         }
     }
 }
+
+
 
 
 

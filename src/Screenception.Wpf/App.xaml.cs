@@ -60,11 +60,12 @@ public partial class App : System.Windows.Application
             }
 
             // 2) 启动就先把窗口客户区尺寸写入自定义分辨率槽 0，这样新插的显示器直接带上目标模式
-            var size = window.Dispatcher.Invoke(() => window.GetClientPixelSize());
+            var size = window.Dispatcher.Invoke(() => window.GetFitResolution());
+            var hz = window.Dispatcher.Invoke(() => window.GetWindowMonitorRefresh());
             var hasTarget = size.Width >= 320 && size.Height >= 200;
             if (hasTarget)
             {
-                ParsecDependency.WriteCustomResolution(size.Width, size.Height, log);
+                ParsecDependency.WriteCustomResolution(size.Width, size.Height, hz, log);
             }
 
             // 3) 只 AddDisplay 一次（不再 Ensure+Reset+Fit 多次插拔）
@@ -91,11 +92,21 @@ public partial class App : System.Windows.Application
             // 4) 直接切到目标分辨率（新显示器已带自定义模式，不需要再重插）
             if (hasTarget)
             {
-                var target = new DisplayMode(size.Width, size.Height, 60);
-                for (var i = 0; i < 10; i++)
+                var target = new DisplayMode(size.Width, size.Height, hz);
+                var modeSet = false;
+                for (var i = 0; i < 10 && !modeSet; i++)
                 {
-                    try { if (DisplayModes.TrySet(output.ShortName, target)) break; } catch { }
-                    await Task.Delay(250);
+                    try { modeSet = DisplayModes.TrySet(output.ShortName, target); } catch { }
+                    if (!modeSet) await Task.Delay(250);
+                }
+                if (!modeSet)
+                {
+                    target = new DisplayMode(size.Width, size.Height, 60);
+                    for (var i = 0; i < 6 && !modeSet; i++)
+                    {
+                        try { modeSet = DisplayModes.TrySet(output.ShortName, target); } catch { }
+                        if (!modeSet) await Task.Delay(250);
+                    }
                 }
             }
             window.Dispatcher.Invoke(() => window.AttachOutput(output));
@@ -124,5 +135,8 @@ public partial class App : System.Windows.Application
         base.OnExit(e);
     }
 }
+
+
+
 
 

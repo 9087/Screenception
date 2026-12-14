@@ -11,7 +11,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <ui:TitleBar Grid.Row="0" Title="Screenception" />
+        <ui:TitleBar x:Name="AppTitleBar" Grid.Row="0" Title="Screenception" />
         <Grid Grid.Row="1" Background="Black">
             <local:RenderHost x:Name="Host" />
             <Border x:Name="PixelOverlay" Background="#D90A0A0C" Visibility="Collapsed">
@@ -33,6 +33,7 @@
         </Grid>
     </Grid>
 </ui:FluentWindow>
+
 
 
 

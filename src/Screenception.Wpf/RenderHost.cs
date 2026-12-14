@@ -30,6 +30,9 @@ public sealed class RenderHost : HwndHost
     private ScreenRenderer? _renderer;
     private int _swapWidth, _swapHeight;
     private int _sourceW, _sourceH;
+    public int CurrentFps { get; private set; }
+    private int _fpsFrames;
+    private System.Diagnostics.Stopwatch _fpsWatch = System.Diagnostics.Stopwatch.StartNew();
     private volatile DisplayOutput? _restartOutput;
     private volatile bool _placeholderActive;
     private volatile bool _placeholderDirty;
@@ -376,12 +379,20 @@ public sealed class RenderHost : HwndHost
         if (texture is not null)
         {
             _renderer.Render(texture, _rtv, _swapWidth, _swapHeight, default);
+            _fpsFrames++; // 只统计真实新帧（DDA 新画面）
         }
         else
         {
             _renderer.RenderCached(_rtv, _swapWidth, _swapHeight, default);
         }
         _swapChain.Present(0, PresentFlags.AllowTearing);
+        if (_fpsWatch.ElapsedMilliseconds >= 2000)
+        {
+            CurrentFps = (int)Math.Round(_fpsFrames * 1000.0 / _fpsWatch.ElapsedMilliseconds);
+            _log.Info($"fps≈{CurrentFps}");
+            _fpsFrames = 0;
+            _fpsWatch.Restart();
+        }
     }
 
     private void ResizeSwapChain(int w, int h)
@@ -563,6 +574,9 @@ public sealed class RenderHost : HwndHost
         if (!_placeholderActive) ShowWindow(_placeholderOverlayHwnd, 0); // 防竞态：已清除则立刻隐藏
     }
 }
+
+
+
 
 
 

@@ -12,6 +12,7 @@ public sealed class TrayHost : IDisposable
 {
     private readonly TaskbarIcon _tray;
     private readonly MainWindow _window;
+    private readonly ContextMenu _menu;
 
     public TrayHost(MainWindow window, Log log)
     {
@@ -23,6 +24,7 @@ public sealed class TrayHost : IDisposable
         };
 
         var menu = new ContextMenu();
+        _menu = menu;
         var sync = new MenuItem { Header = "Fit Resolution to Window" };
         sync.Click += (_, _) => window.SyncResolutionToWindow();
         var always = new MenuItem { Header = "Always on Top", IsCheckable = true, IsChecked = window.Topmost };
@@ -43,11 +45,24 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(new Separator());
         menu.Items.Add(exit);
         _tray.ContextMenu = menu;
+        window.ContextMenuRequested = ShowMenuAtMouse;
         _tray.TrayMouseDoubleClick += (_, _) =>
         {
             if (window.IsVisible) window.Hide(); else { window.Show(); window.Activate(); }
         };
         log.Info("WPF tray ready");
+    }
+
+    /// <summary>在鼠标当前位置弹出同一个菜单（窗口内右键）。</summary>
+    public void ShowMenuAtMouse()
+    {
+        try
+        {
+            _menu.PlacementTarget = _window;
+            _menu.Placement = System.Windows.Controls.Primitives.PlacementMode.MousePoint;
+            _menu.IsOpen = true;
+        }
+        catch { }
     }
 
     private static BitmapSource BitmapSourceFromIcon(Icon icon)
@@ -57,6 +72,7 @@ public sealed class TrayHost : IDisposable
 
     public void Dispose() => _tray.Dispose();
 }
+
 
 
 
