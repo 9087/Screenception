@@ -1,4 +1,5 @@
 ﻿using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using System.Windows;
 using Screenception.Core;
@@ -9,6 +10,10 @@ public partial class App : System.Windows.Application
 {
     private Mutex? _mutex;
     private TrayHost? _tray;
+
+    [DllImport("user32.dll")] private static extern nint SetThreadDpiAwarenessContext(nint context);
+    [DllImport("user32.dll")] private static extern nint GetThreadDpiAwarenessContext();
+    [DllImport("user32.dll")] private static extern bool AreDpiAwarenessContextsEqual(nint a, nint b);
 
     protected override void OnStartup(StartupEventArgs e)
     {
@@ -23,6 +28,18 @@ public partial class App : System.Windows.Application
 
         var log = new Log(Path.Combine(Path.GetTempPath(), "screenception-wpf.log"));
         log.Info("==== Screenception starting ====");
+        // 清单声明了 PerMonitorV2，但个别机器上只生效为 PerMonitor(V1)（表现为跨屏不触发 WM_DPICHANGED、UI 缩放不对）。
+        // 在创建任何窗口前强制把 UI 线程切到 PerMonitorV2；即使进程已被清单定为 V1，线程级切换仍有效。
+        try
+        {
+            var prev = SetThreadDpiAwarenessContext((nint)(-4));
+            var ctx = GetThreadDpiAwarenessContext();
+            log.Info($"dpi: SetThreadDpiAwarenessContext(PMv2) prev=0x{prev:X} nowV2={AreDpiAwarenessContextsEqual(ctx, (nint)(-4))}");
+        }
+        catch (Exception ex)
+        {
+            log.Warn($"dpi: SetThreadDpiAwarenessContext failed: {ex.Message}");
+        }
 
         // 启动即显示主窗口（准备阶段在同一个窗口内显示占位，不另开窗口）
         var window = new MainWindow(log);
@@ -53,11 +70,8 @@ public partial class App : System.Windows.Application
 
             window.Dispatcher.Invoke(() => window.SetPreparingStatus("Preparing virtual display…"));
 
-            // 1) 旧实例残留的虚拟屏：本进程还没开始 ping，驱动 watchdog 会在 ~1s 内自动移除，等它们消失
-            for (var i = 0; i < 20 && DisplayDevices.Enumerate().Any(d => d.IsVirtual); i++)
-            {
-                await Task.Delay(300);
-            }
+            // 1) 旧实例残留的虚拟屏：本进程还没开始 ping，驱动 watchdog 会逐个自动移除（多个时需要更久），等到全部消失
+            await Task.Run(() => ParsecHost.WaitForNoVirtualDisplays(15000, log, "startup"));
 
             // 2) 启动就先把窗口客户区尺寸写入自定义分辨率槽 0，这样新插的显示器直接带上目标模式
             var size = window.Dispatcher.Invoke(() => window.GetFitResolution());
@@ -135,6 +149,10 @@ public partial class App : System.Windows.Application
         base.OnExit(e);
     }
 }
+
+
+
+
 
 
 

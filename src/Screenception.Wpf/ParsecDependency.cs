@@ -43,7 +43,16 @@ public static class ParsecDependency
             key.SetValue("width", width, Microsoft.Win32.RegistryValueKind.DWord);
             key.SetValue("height", height, Microsoft.Win32.RegistryValueKind.DWord);
             key.SetValue("hz", hz, Microsoft.Win32.RegistryValueKind.DWord);
-            log.Info($"custom resolution slot0 written: {width}x{height}@{hz}");
+            // 清空槽 1..4：避免历史/第三方旧自定义模式（尤其大分辨率）继续被驱动/系统保留
+            for (var slot = 1; slot <= 4; slot++)
+            {
+                using var s = baseKey.CreateSubKey($@"SOFTWARE\Parsec\vdd\{slot}", true);
+                if (s is null) continue;
+                s.SetValue("width", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                s.SetValue("height", 0, Microsoft.Win32.RegistryValueKind.DWord);
+                s.SetValue("hz", 0, Microsoft.Win32.RegistryValueKind.DWord);
+            }
+            log.Info($"custom resolution slot0 written: {width}x{height}@{hz}; slots 1-4 cleared");
             return true;
         }
         catch (Exception ex)
@@ -85,6 +94,7 @@ public static class ParsecDependency
         }
     }
 }
+
 
 
 

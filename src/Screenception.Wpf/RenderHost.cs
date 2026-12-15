@@ -31,6 +31,9 @@ public sealed class RenderHost : HwndHost
     private int _swapWidth, _swapHeight;
     private int _sourceW, _sourceH;
     public int CurrentFps { get; private set; }
+    private volatile bool _needsCachedPresent;
+    private int _errorStreak;
+    private long _lastPresentTick;
     private int _fpsFrames;
     private System.Diagnostics.Stopwatch _fpsWatch = System.Diagnostics.Stopwatch.StartNew();
     private volatile DisplayOutput? _restartOutput;
@@ -113,6 +116,7 @@ public sealed class RenderHost : HwndHost
         {
             _placeholderActive = false;
             _placeholderDirty = true;
+            _needsCachedPresent = true;
             if (_placeholderOverlayHwnd != 0) ShowWindow(_placeholderOverlayHwnd, 0);
             if (_placeholderDeviceOnly) { _placeholderDeviceOnly = false; DisposeAll(); }
             return;
@@ -220,7 +224,15 @@ public sealed class RenderHost : HwndHost
                     Thread.Sleep(30);
                     continue;
                 }
+                if (!IsOutputPresent(_output))
+                {
+                    // 输出当前不在活动显示器里（例如 Fit 重插期间）：不要反复尝试创建 DDA/占位设备，
+                    // 否则失败重试风暴会泄漏设备并刷日志；等新输出出现后由 Restart 重新初始化。
+                    Thread.Sleep(120);
+                    continue;
+                }
                 if (_capture is null) Initialize();
+                _errorStreak = 0;
                 var w = _width;
                 var h = _height;
                 if (w <= 0 || h <= 0)
@@ -266,7 +278,8 @@ public sealed class RenderHost : HwndHost
 
                 ID3D11Texture2D? texture = null;
                 IDXGIResource? resource = null;
-                if (_capture!.TryAcquire(2, out var tex, out var res, out var frameInfo))
+                var acquired = _capture!.TryAcquire(8, out var tex, out var res, out var frameInfo);
+                if (acquired)
                 {
                     texture = tex;
                     resource = res;
@@ -275,7 +288,14 @@ public sealed class RenderHost : HwndHost
 
                 try
                 {
-                    RenderFrame(texture);
+                    // 空闲（无新帧）时不要每个循环都重绘/ Present：DDA 超时返回 8ms，静止桌面约 125 圈/秒，
+                    // 之前每圈都 Present 缓存帧会把 GPU/DWM 队列和显存顶起来。仅在改尺寸/重建后或每秒保底重绘一次。
+                    var idle = !acquired;
+                    if (!idle || _needsCachedPresent || Environment.TickCount64 - _lastPresentTick >= 1000)
+                    {
+                        _needsCachedPresent = false;
+                        RenderFrame(texture);
+                    }
                 }
                 finally
                 {
@@ -286,9 +306,10 @@ public sealed class RenderHost : HwndHost
             }
             catch (Exception ex)
             {
-                _log.Warn($"render error: {ex.Message}");
+                _errorStreak++;
+                if (_errorStreak <= 3 || _errorStreak % 20 == 0) _log.Warn($"render error #{_errorStreak}: {ex.Message}");
                 DisposeAll();
-                Thread.Sleep(250);
+                Thread.Sleep(_errorStreak >= 3 ? 600 : 300);
             }
         }
     }
@@ -337,28 +358,50 @@ public sealed class RenderHost : HwndHost
         _swapWidth = Math.Max(1, _width);
         _swapHeight = Math.Max(1, _height);
         _renderer = new ScreenRenderer(_device, _context);
+        _needsCachedPresent = true;
         _log.Info("placeholder renderer ready (device-only)");
+    }
+
+    private static bool IsOutputPresent(DisplayOutput output)
+    {
+        try
+        {
+            return OutputCatalog.Enumerate().Any(o => string.Equals(o.ShortName, output.ShortName, StringComparison.OrdinalIgnoreCase));
+        }
+        catch
+        {
+            return true;
+        }
     }
 
     private void Initialize()
     {
         _placeholderDeviceOnly = false;
         if (_output is null) throw new InvalidOperationException("output not set");
-        _capture = new DdaCapture(_output);
-        _device = _capture.Device;
-        _context = _capture.Context;
-        using var factory = CreateDXGIFactory1<IDXGIFactory2>();
-        var desc = new SwapChainDescription1(
-            (uint)Math.Max(1, _width), (uint)Math.Max(1, _height),
-            Format.B8G8R8A8_UNorm, false, Usage.RenderTargetOutput, 2,
-            Scaling.Stretch, SwapEffect.FlipDiscard, AlphaMode.Ignore, SwapChainFlags.AllowTearing);
-        _swapChain = factory.CreateSwapChainForHwnd(_device, _hwnd, desc, null, null);
-        _backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0);
-        _rtv = _device.CreateRenderTargetView(_backBuffer, null);
-        _swapWidth = Math.Max(1, _width);
-        _swapHeight = Math.Max(1, _height);
-        _renderer = new ScreenRenderer(_device, _context);
-        _log.Info($"render host ready {_output.ShortName}");
+        try
+        {
+            _capture = new DdaCapture(_output);
+            _device = _capture.Device;
+            _context = _capture.Context;
+            using var factory = CreateDXGIFactory1<IDXGIFactory2>();
+            var desc = new SwapChainDescription1(
+                (uint)Math.Max(1, _width), (uint)Math.Max(1, _height),
+                Format.B8G8R8A8_UNorm, false, Usage.RenderTargetOutput, 2,
+                Scaling.Stretch, SwapEffect.FlipDiscard, AlphaMode.Ignore, SwapChainFlags.AllowTearing);
+            _swapChain = factory.CreateSwapChainForHwnd(_device, _hwnd, desc, null, null);
+            _backBuffer = _swapChain.GetBuffer<ID3D11Texture2D>(0);
+            _rtv = _device.CreateRenderTargetView(_backBuffer, null);
+            _swapWidth = Math.Max(1, _width);
+            _swapHeight = Math.Max(1, _height);
+            _renderer = new ScreenRenderer(_device, _context);
+            _needsCachedPresent = true;
+            _log.Info($"render host ready {_output.ShortName}");
+        }
+        catch
+        {
+            DisposeAll();
+            throw;
+        }
     }
 
     public bool TryGetSourceSize(out int width, out int height)
@@ -386,6 +429,7 @@ public sealed class RenderHost : HwndHost
             _renderer.RenderCached(_rtv, _swapWidth, _swapHeight, default);
         }
         _swapChain.Present(0, PresentFlags.AllowTearing);
+        _lastPresentTick = Environment.TickCount64;
         if (_fpsWatch.ElapsedMilliseconds >= 2000)
         {
             CurrentFps = (int)Math.Round(_fpsFrames * 1000.0 / _fpsWatch.ElapsedMilliseconds);
@@ -405,6 +449,7 @@ public sealed class RenderHost : HwndHost
         _rtv = _device.CreateRenderTargetView(_backBuffer, null);
         _swapWidth = w;
         _swapHeight = h;
+        _needsCachedPresent = true;
     }
 
     private void DisposeAll()
@@ -418,6 +463,8 @@ public sealed class RenderHost : HwndHost
             _capture?.Dispose(); _capture = null;
             _device = null;
             _context = null;
+            _placeholderDeviceOnly = false;
+            _needsCachedPresent = true;
         }
         catch { }
     }
@@ -574,6 +621,8 @@ public sealed class RenderHost : HwndHost
         if (!_placeholderActive) ShowWindow(_placeholderOverlayHwnd, 0); // 防竞态：已清除则立刻隐藏
     }
 }
+
+
 
 
 

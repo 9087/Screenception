@@ -5,6 +5,8 @@ using System.Windows.Media;
 using System.Windows;
 using System.Windows.Threading;
 using System.Runtime.InteropServices;
+using System.IO;
+using System.Text;
 using Screenception.Core;
 
 namespace Screenception.Desktop;
@@ -34,16 +36,39 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         InitializeComponent();
         _output = DummyOutput;
         _log = log;
+        _doubleTapCtrlEnabled = _settings.DoubleTapCtrlJump;
+        _doubleClickMinimize = _settings.DoubleClickMinimize;
         Host.Setup(null);
         Topmost = _settings.AlwaysOnTop;
-        Left = _settings.WindowX; Top = _settings.WindowY;
-        Width = _settings.WindowWidth; Height = _settings.WindowHeight;
+        WindowStartupLocation = WindowStartupLocation.Manual;
+        if (_settings.WindowRectInPixels)
+        {
+            // 用保存的物理矩形 + 目标显示器缩放换算成 DIP，让窗口从创建起就位于正确显示器（正确 DPI），
+            // 避免 CenterScreen 先落在鼠标所在屏、再被 SetWindowPos 搬走导致的 DPI/任务栏归属错乱。
+            var sx0 = _settings.WindowX; var sy0 = _settings.WindowY;
+            var sw0 = _settings.WindowWidth; var sh0 = _settings.WindowHeight;
+            if (sw0 >= 480 && sh0 >= 320)
+            {
+                var mon = MonitorFromPoint(new WinPoint { X = sx0 + sw0 / 2, Y = sy0 + sh0 / 2 }, 2);
+                var mdpi = 96u;
+                try { GetDpiForMonitor(mon, 0, out mdpi, out _); } catch { }
+                var sc = mdpi > 0 ? mdpi / 96.0 : 1.0;
+                Left = sx0 / sc; Top = sy0 / sc; Width = sw0 / sc; Height = sh0 / sc;
+                _log.Info($"startup pre-placement: px=({sx0},{sy0},{sx0 + sw0},{sy0 + sh0}) targetScale={sc:F2} dip=({Left:F0},{Top:F0}) {Width:F0}x{Height:F0}");
+            }
+        }
+        else
+        {
+            Left = _settings.WindowX; Top = _settings.WindowY;
+            Width = _settings.WindowWidth; Height = _settings.WindowHeight;
+        }
         Closing += OnClosing;
         PreviewKeyDown += (_, e) => { if (e.Key == System.Windows.Input.Key.Escape) Hide(); };
-        PreviewMouseMove += OnPreviewMouseMoveResize;
-        PreviewMouseLeftButtonDown += OnPreviewMouseLeftButtonDownResize;
-        PreviewMouseLeftButtonUp += (_, _) => EndManualResize();
-        LostMouseCapture += (_, _) => EndManualResize();
+        PreviewMouseLeftButtonDown += OnPreviewMouseLeftButtonDownClient;
+        DpiChanged += (_, e) =>
+        {
+            _log.Info($"dpi changed: {e.OldDpi.DpiScaleX:F2} -> {e.NewDpi.DpiScaleX:F2} window={ActualWidth:F0}x{ActualHeight:F0} monitor={CurrentMonitorDevice()}");
+        };
         PreviewMouseRightButtonUp += (_, e) =>
         {
             ContextMenuRequested?.Invoke();
@@ -55,15 +80,42 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         _currentMode = null;
         _outputBounds = new DisplayRect(0, 0, 1, 1);
         SourceInitialized += OnSourceInitialized;
-        Loaded += (_, _) => { RehookWndProc(); InstallHitTestSubclass(); };
+        Loaded += (_, _) => { LogEnvironment(); WidenResizeBorders(); ApplyStartupPlacement(); };
         AttachSessionHooks();
         SetThreadExecutionState(0x80000003); // CONTINUOUS | SYSTEM_REQUIRED | DISPLAY_REQUIRED
         _cursorTimer.Start();
         _titleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        _titleTimer.Tick += (_, _) => UpdateTitle();
+        _titleTimer.Tick += (_, _) => { UpdateTitle(); LogStateIfChanged(); };
         _titleTimer.Start();
         Title = "Screenception";
         Host.SetPlaceholder("Preparing virtual display…");
+    }
+
+    /// <summary>WPF 内容区（非标题栏）双击 = 最小化。</summary>
+    private void OnPreviewMouseLeftButtonDownClient(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    {
+        if (e.ClickCount != 2 || !_doubleClickMinimize) return;
+        if (e.OriginalSource is DependencyObject src && AppTitleBar.IsAncestorOf(src)) return; // 标题栏自身行为（最大/还原）不变
+        e.Handled = true;
+        MinimizeToTaskbar("client double-click (wpf)");
+    }
+
+    /// <summary>双击视频区（原生渲染子窗口）时由 WM_PARENTNOTIFY 检测调用。</summary>
+    private void OnChildClientDoubleClick()
+    {
+        if (!_doubleClickMinimize) return;
+        MinimizeToTaskbar("client double-click (render child)");
+    }
+
+    private void MinimizeToTaskbar(string reason)
+    {
+        try
+        {
+            if (WindowState == WindowState.Minimized) return;
+            WindowState = WindowState.Minimized;
+            _log.Info($"minimize: {reason}");
+        }
+        catch (Exception ex) { _log.Warn($"minimize failed: {ex.Message}"); }
     }
 
     /// <summary>启动准备阶段更新同窗口内的占位文字。</summary>
@@ -97,6 +149,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string Device;
     }
     [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint hwnd, uint flags);
+    [DllImport("user32.dll")] private static extern nint MonitorFromPoint(WinPoint pt, uint flags);
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] private static extern bool GetMonitorInfo(nint monitor, ref MonitorInfoEx info);
 
     private int _fpsTitleTicks;
@@ -148,124 +201,285 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     /// Fit 目标分辨率：若虚拟屏缩放与窗口所在物理屏不一致，按 DPI 比例补偿，
     /// 使虚拟屏上的 Windows UI 在窗口里看起来与物理屏同样大小（避免高 DPI 屏上内容偏小）。
     /// </summary>
+    /// <summary>
+    /// Fit 目标分辨率：窗口客户区物理像素（DIP × 窗口所在屏幕的 Windows 缩放）。
+    /// 不再掺入虚拟屏自身缩放——虚拟屏 UI 大小由它的缩放决定，若与物理屏不一致，改由
+    /// 窗口所在显示器设备名（用于刷新率与 Fit 日志）。
+    /// </summary>
+    private string CurrentMonitorDevice()
+    {
+        try
+        {
+            var hwnd = new WindowInteropHelper(this).Handle;
+            var monitor = MonitorFromWindow(hwnd, 2);
+            if (monitor != 0)
+            {
+                var info = new MonitorInfoEx { CbSize = Marshal.SizeOf<MonitorInfoEx>(), Device = "" };
+                if (GetMonitorInfo(monitor, ref info)) return info.Device ?? "";
+            }
+        }
+        catch { }
+        return "";
+    }
+
+    public static readonly (string Label, double Factor)[] FitFactors =
+    {
+        ("×1", 1.0),
+        ("×0.5", 0.5),
+        ("×2", 2.0),
+        ("×4", 4.0),
+        ("×8", 8.0),
+    };
+
+    // 基准 Normal 仍保证 ≥320×200；×0.5 允许到 160×100（Windows/IDD 实际可接受更小的自定义模式）
+    public const int FitMinWidth = 160;
+    public const int FitMinHeight = 100;
+    public const int FitMaxWidth = 8192;   // 参考 Parsec 宿主默认上限 8192×4320
+    public const int FitMaxHeight = 4320;
+
+    public static bool IsResolutionSupported(int w, int h) =>
+        w >= FitMinWidth && h >= FitMinHeight && w <= FitMaxWidth && h <= FitMaxHeight;
+
+    public sealed record FitChoice(string Label, double Factor, int Width, int Height, bool Supported);
+
+    /// <summary>
+    /// Fit 基准分辨率（Normal）：按 虚拟屏缩放/物理屏缩放 补偿，使虚拟屏上的 UI 与物理屏同大。
+    /// </summary>
     public (int Width, int Height) GetFitResolution()
     {
         var (cw, ch) = GetClientPixelSize();
         var sp = GetPhysicalScale();
         var sv = GetVirtualScale();
-        var ratio = sp > 0.01 ? sv / sp : 1.0;
-        var w = (int)Math.Round(cw * ratio);
-        var h = (int)Math.Round(ch * ratio);
-        _log.Info($"fit target: client={cw}x{ch} physScale={sp:F2} virtScale={sv:F2} -> {w}x{h}");
+        var ratio = sp > 0.01 && sv > 0.01 ? sv / sp : 1.0;
+        var w = Math.Max(320, (int)Math.Round(cw * ratio));
+        var h = Math.Max(200, (int)Math.Round(ch * ratio));
+        _log.Info($"fit base: client={cw}x{ch} monitor={CurrentMonitorDevice()} physScale={sp:F2} virtScale={sv:F2} -> {w}x{h}");
         return (w, h);
     }
 
+    /// <summary>各缩放档位（Normal/×0.5/×2/×4/×8）的目标分辨率与支持情况；菜单据此隐藏不支持的项。</summary>
+    public FitChoice[] GetFitChoices()
+    {
+        var (bw, bh) = GetFitResolution();
+        var list = new List<FitChoice>(FitFactors.Length);
+        foreach (var (label, factor) in FitFactors)
+        {
+            var w = (int)Math.Round(bw * factor);
+            var h = (int)Math.Round(bh * factor);
+            list.Add(new FitChoice(label, factor, w, h, IsResolutionSupported(w, h)));
+        }
+        return list.ToArray();
+    }
     public (int Width, int Height) GetClientPixelSize()
     {
         var dpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
         return ((int)(Host.ActualWidth * dpi), (int)(Host.ActualHeight * dpi));
     }
 
-    [StructLayout(LayoutKind.Sequential)] private struct NativePoint { public int X, Y; }
-    [DllImport("user32.dll")] private static extern bool GetCursorPosNative(out NativePoint p);
+    [DllImport("shcore.dll")] private static extern int GetProcessDpiAwareness(nint hProcess, out int awareness);
+    [DllImport("user32.dll")] private static extern nint GetThreadDpiAwarenessContext();
+    [DllImport("user32.dll")] private static extern int GetAwarenessFromDpiAwarenessContext(nint context);
+    [DllImport("user32.dll")] private static extern bool AreDpiAwarenessContextsEqual(nint a, nint b);
+    [DllImport("user32.dll")] private static extern nint GetWindowDpiAwarenessContext(nint hwnd);
+    [DllImport("user32.dll")] private static extern uint GetDpiForWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern nint SendMessage(nint hwnd, uint msg, nint wParam, nint lParam);
+    [DllImport("user32.dll")] private static extern bool EnumDisplayMonitors(nint hdc, nint clip, EnumMonitorProc callback, nint data);
+    private delegate bool EnumMonitorProc(nint hmon, nint hdc, ref NativeRect rect, nint data);
+    [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(nint hwnd, out uint pid);
 
-    private int _manualResizeEdge;
-    private NativePoint _manualResizeStart;
-    private NativeRect _manualResizeRect;
-    private bool _resizeCursorActive;
-
-    private int HoverResizeEdge(System.Windows.Point p)
+    public static string MemoryText()
     {
-        if (WindowState != WindowState.Normal) return 0;
-        var scale = VisualTreeHelper.GetDpi(this).DpiScaleX;
-        var edge = 8 * scale;
-        if (p.Y > edge || p.Y < 0) return 0;
-        if (p.X < edge) return 13;                        // top-left
-        if (p.X > ActualWidth - edge) return 14;          // top-right
-        return 12;                                        // top
+        try
+        {
+            using var p = System.Diagnostics.Process.GetCurrentProcess();
+            return $"ws={p.WorkingSet64 / 1048576}MB private={p.PrivateMemorySize64 / 1048576}MB gc={GC.GetTotalMemory(false) / 1048576}MB";
+        }
+        catch { return "?"; }
     }
 
-    private void OnPreviewMouseMoveResize(object sender, System.Windows.Input.MouseEventArgs e)
+    private static string DpiAwarenessText(int a) => a switch
     {
-        if (_manualResizeEdge != 0)
+        0 => "Unaware",
+        1 => "System",
+        2 => "PerMonitor",
+        _ => $"Other({a})",
+    };
+
+    private string DescribeMonitors()
+    {
+        var sb = new StringBuilder();
+        try
         {
-            ResizeByMouse();
-            e.Handled = true;
-            return;
-        }
-        var hit = HoverResizeEdge(e.GetPosition(this));
-        if (hit != 0)
-        {
-            System.Windows.Input.Mouse.OverrideCursor = hit switch
+            EnumDisplayMonitors(0, 0, (nint hmon, nint hdc, ref NativeRect r, nint data) =>
             {
-                13 => System.Windows.Input.Cursors.SizeNWSE, // 左上：对角
-                14 => System.Windows.Input.Cursors.SizeNESW, // 右上
-                _ => System.Windows.Input.Cursors.SizeNS,
-            };
-            _resizeCursorActive = true;
+                var info = new MonitorInfoEx { CbSize = Marshal.SizeOf<MonitorInfoEx>(), Device = "" };
+                var ok = GetMonitorInfo(hmon, ref info);
+                var dpi = 0u;
+                try { GetDpiForMonitor(hmon, 0, out dpi, out _); } catch { }
+                var mode = ok ? DisplayModes.GetCurrent(info.Device) : null;
+                sb.AppendLine($"  monitor={info.Device} primary={((info.Flags & 1) != 0)} bounds=({r.Left},{r.Top},{r.Right},{r.Bottom}) dpi={dpi} scale={(dpi > 0 ? dpi / 96.0 : 0):F2} mode={mode}");
+                return true;
+            }, 0);
         }
-        else if (_resizeCursorActive)
-        {
-            System.Windows.Input.Mouse.OverrideCursor = null;
-            _resizeCursorActive = false;
-        }
+        catch (Exception ex) { sb.AppendLine($"  <monitor enum failed: {ex.Message}>"); }
+        return sb.ToString();
     }
 
-    private void OnPreviewMouseLeftButtonDownResize(object sender, System.Windows.Input.MouseButtonEventArgs e)
+    private static string Tail(string path, int lines)
     {
-        var hit = HoverResizeEdge(e.GetPosition(this));
-        if (hit == 0) return;
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == 0 || !GetWindowRect(hwnd, out _manualResizeRect)) return;
-        GetCursorPosNative(out _manualResizeStart);
-        _manualResizeEdge = hit;
-        CaptureMouse();
-        e.Handled = true;
-        _log.Info($"manual resize start edge={hit} rect=({_manualResizeRect.Left},{_manualResizeRect.Top},{_manualResizeRect.Right},{_manualResizeRect.Bottom})");
+        try
+        {
+            if (!File.Exists(path)) return $"<missing: {path}>";
+            using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            using var sr = new StreamReader(fs, Encoding.UTF8);
+            var all = new List<string>();
+            while (sr.ReadLine() is { } line) all.Add(line);
+            return string.Join(Environment.NewLine, all.Skip(Math.Max(0, all.Count - lines)));
+        }
+        catch (Exception ex) { return $"<read failed: {ex.Message}>"; }
     }
 
-    private void ResizeByMouse()
+    /// <summary>收集诊断信息：复制到剪贴板并写到 %TEMP%\screenception-diag.txt，便于反馈问题。</summary>
+    public void CopyDiagnostics()
     {
-        var hwnd = new WindowInteropHelper(this).Handle;
-        if (hwnd == 0 || _manualResizeEdge == 0) return;
-        GetCursorPosNative(out var cur);
-        var dx = cur.X - _manualResizeStart.X;
-        var dy = cur.Y - _manualResizeStart.Y;
-        var left = _manualResizeRect.Left;
-        var top = _manualResizeRect.Top;
-        var right = _manualResizeRect.Right;
-        var bottom = _manualResizeRect.Bottom;
-        if (_manualResizeEdge == 12)        // top
+        try
         {
-            top += dy;
+            var sb = new StringBuilder();
+            var exe = Environment.ProcessPath ?? "";
+            var stamp = "";
+            try { if (exe.Length > 0) stamp = File.GetLastWriteTime(exe).ToString("yyyy-MM-dd HH:mm:ss"); } catch { }
+            sb.AppendLine("==== Screenception diagnostics ====");
+            sb.AppendLine($"time={DateTime.Now:yyyy-MM-dd HH:mm:ss} exe={exe} exeTime={stamp}");
+            sb.AppendLine($"os={Environment.OSVersion} 64bit={Environment.Is64BitProcess} user={Environment.UserName}");
+            try
+            {
+                using var curProc = System.Diagnostics.Process.GetCurrentProcess();
+                GetProcessDpiAwareness(curProc.Handle, out var procAware);
+                var threadCtx = GetThreadDpiAwarenessContext();
+                var threadAware = GetAwarenessFromDpiAwarenessContext(threadCtx);
+                var isV2 = AreDpiAwarenessContextsEqual(threadCtx, (nint)(-4));
+                sb.AppendLine($"dpiAwareness: process={DpiAwarenessText(procAware)}({procAware}) thread={DpiAwarenessText(threadAware)}({threadAware}) PerMonitorV2={isV2}");
+            }
+            catch (Exception ex) { sb.AppendLine($"dpiAwareness: <failed {ex.Message}>"); }
+            var hwnd = new WindowInteropHelper(this).Handle;
+            sb.AppendLine($"window: state={WindowState} dpiScale={GetPhysicalScale():F2} wpf={ActualWidth:F0}x{ActualHeight:F0} left={Left:F0} top={Top:F0} winDpi={(hwnd != 0 ? GetDpiForWindow(hwnd) : 0)} winV2={(hwnd != 0 && AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd), (nint)(-4)))}");
+            if (hwnd != 0 && GetWindowRect(hwnd, out var wr)) sb.AppendLine($"window rect(px): ({wr.Left},{wr.Top})-({wr.Right},{wr.Bottom}) size={wr.Right - wr.Left}x{wr.Bottom - wr.Top}");
+            sb.AppendLine($"monitor(current)={CurrentMonitorDevice()} refresh={GetWindowMonitorRefresh()} virtualScale={GetVirtualScale():F2}");
+            sb.AppendLine($"output={_output.ShortName} bounds=({_output.DesktopBounds.Left},{_output.DesktopBounds.Top},{_output.DesktopBounds.Right},{_output.DesktopBounds.Bottom}) mode={_currentMode} ready={_outputReady} title='{Title}'");
+            try
+            {
+                foreach (var hive in new[] { Microsoft.Win32.Registry.CurrentUser, Microsoft.Win32.Registry.LocalMachine })
+                {
+                    using var k = hive.OpenSubKey(@"Software\Microsoft\Windows NT\CurrentVersion\AppCompatFlags\Layers");
+                    if (k is null) continue;
+                    foreach (var name in k.GetValueNames())
+                    {
+                        if (name.Contains("Screenception", StringComparison.OrdinalIgnoreCase))
+                        {
+                            sb.AppendLine($"appcompat({(hive == Microsoft.Win32.Registry.CurrentUser ? "HKCU" : "HKLM")}): {name} = {k.GetValue(name)}");
+                        }
+                    }
+                }
+            }
+            catch { }
+            sb.AppendLine($"memory: {MemoryText()}");
+            var vsnap = ParsecHost.VirtualDisplaySnapshot();
+            sb.AppendLine($"virtualDisplays: active={vsnap.Count} nodes={vsnap.Nodes} [{vsnap.Names}]");
+            try
+            {
+                using var vddBase = Microsoft.Win32.RegistryKey.OpenBaseKey(Microsoft.Win32.RegistryHive.LocalMachine, Microsoft.Win32.RegistryView.Registry64);
+                for (var slot = 0; slot <= 4; slot++)
+                {
+                    using var sk = vddBase.OpenSubKey($@"SOFTWARE\Parsec\vdd\{slot}");
+                    if (sk is null) continue;
+                    sb.AppendLine($"parsec slot{slot}: width={sk.GetValue("width")} height={sk.GetValue("height")} hz={sk.GetValue("hz")}");
+                }
+            }
+            catch { }
+            sb.AppendLine("monitors:");
+            sb.Append(DescribeMonitors());
+            try
+            {
+                var wlog = Path.Combine(Path.GetTempPath(), "screenception-wpf.log");
+                if (File.Exists(wlog))
+                {
+                    int lines = 0, renderErr = 0, replugFail = 0, recoverFail = 0, settingsChanged = 0, fitBegin = 0, placeholderFail = 0, waitTimeout = 0, sessionSwitch = 0;
+                    var warnLines = new Queue<string>();
+                    long sizeKb;
+                    using (var fs = new FileStream(wlog, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+                    using (var sr = new StreamReader(fs, Encoding.UTF8))
+                    {
+                        while (sr.ReadLine() is { } line)
+                        {
+                            lines++;
+                            if (line.Contains("render error")) renderErr++;
+                            if (line.Contains("replug failed")) replugFail++;
+                            if (line.Contains("recover failed")) recoverFail++;
+                            if (line.Contains("display settings changed")) settingsChanged++;
+                            if (line.Contains("custom resolution: begin")) fitBegin++;
+                            if (line.Contains("placeholder device init failed")) placeholderFail++;
+                            if (line.Contains("WaitForNoVirtualDisplays timeout")) waitTimeout++;
+                            if (line.Contains("session switch")) sessionSwitch++;
+                            if (line.Contains("[WARN]") || line.Contains("[ERROR]"))
+                            {
+                                if (warnLines.Count >= 15) warnLines.Dequeue();
+                                warnLines.Enqueue(line);
+                            }
+                        }
+                    }
+                    sizeKb = new FileInfo(wlog).Length / 1024;
+                    sb.AppendLine($"logStats: sizeKB={sizeKb} lines={lines} fitBegins={fitBegin} renderErrors={renderErr} settingsChanged={settingsChanged} replugFailed={replugFail} recoverFailed={recoverFail} placeholderInitFailed={placeholderFail} waitTimeouts={waitTimeout} sessionSwitches={sessionSwitch}");
+                    if (warnLines.Count > 0)
+                    {
+                        sb.AppendLine("---- last warnings ----");
+                        foreach (var w in warnLines) sb.AppendLine(w);
+                    }
+                }
+            }
+            catch { }            sb.AppendLine("---- wpf log tail ----");
+            sb.AppendLine(Tail(Path.Combine(Path.GetTempPath(), "screenception-wpf.log"), 80));
+            sb.AppendLine("---- render log tail ----");
+            sb.AppendLine(Tail(Path.Combine(Path.GetTempPath(), "screenception-render.log"), 25));
+            var text = sb.ToString();
+            var path = Path.Combine(Path.GetTempPath(), "screenception-diag.txt");
+            File.WriteAllText(path, text, Encoding.UTF8);
+            var copied = false;
+            try { System.Windows.Clipboard.SetText(text); copied = true; } catch { }
+            _log.Info($"diagnostics saved: {path} copied={copied}");
+            System.Windows.MessageBox.Show(
+                (copied ? "Diagnostics copied to clipboard.\n\n" : "Diagnostics saved.\n\n") + path,
+                "Screenception diagnostics", MessageBoxButton.OK, MessageBoxImage.Information);
         }
-        else if (_manualResizeEdge == 13)   // top-left
+        catch (Exception ex)
         {
-            top += dy; left += dx;
+            _log.Warn($"diagnostics failed: {ex.Message}");
+            System.Windows.MessageBox.Show("Failed to collect diagnostics:\n" + ex.Message, "Screenception");
         }
-        else if (_manualResizeEdge == 14)   // top-right
-        {
-            top += dy; right += dx;
-        }
-        const int minW = 480, minH = 320;
-        if (bottom - top < minH) top = bottom - minH;
-        if (right - left < minW)
-        {
-            if (_manualResizeEdge == 13) left = right - minW; else right = left + minW;
-        }
-        SetWindowPos(hwnd, 0, left, top, right - left, bottom - top, 0x0004 | 0x0010);
     }
 
-    private void EndManualResize()
+    /// <summary>启动时记录环境（版本/DPI 感知/显示器布局），便于对比不同电脑。</summary>
+    private void LogEnvironment()
     {
-        if (_manualResizeEdge == 0) return;
-        _manualResizeEdge = 0;
-        try { ReleaseMouseCapture(); } catch { }
-        System.Windows.Input.Mouse.OverrideCursor = null;
-        _resizeCursorActive = false;
-        _log.Info("manual resize end");
+        try
+        {
+            var exe = Environment.ProcessPath ?? "";
+            var stamp = "";
+            try { if (exe.Length > 0) stamp = File.GetLastWriteTime(exe).ToString("yyyy-MM-dd HH:mm:ss"); } catch { }
+            var procAware = -1; var threadAware = -1; var isV2 = false;
+            try
+            {
+                using var curProc = System.Diagnostics.Process.GetCurrentProcess();
+                GetProcessDpiAwareness(curProc.Handle, out procAware);
+                var ctx = GetThreadDpiAwarenessContext();
+                threadAware = GetAwarenessFromDpiAwarenessContext(ctx);
+                isV2 = AreDpiAwarenessContextsEqual(ctx, (nint)(-4));
+            }
+            catch { }
+            _log.Info($"env: exe={exe} exeTime={stamp} os={Environment.OSVersion} dpiAwareness(proc={procAware},thread={threadAware},v2={isV2})");
+            _log.Info("monitors:\n" + DescribeMonitors());
+        }
+        catch { }
     }
-
     public void SetPreparingStatus(string text) => Dispatcher.Invoke(() => Host.SetPlaceholder(text));
 
     /// <summary>依赖就绪后把虚拟输出接到同一个窗口上。</summary>
@@ -314,61 +528,293 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     }
 
     private HwndSource? _source;
-    private nint _origWndProc;
-    private nint _subclassProcPtr;
-    private bool _hitLogged;
-    private delegate nint SubclassProc(nint hwnd, uint msg, nint wParam, nint lParam);
-    private SubclassProc? _subclassProc;
+    private string _lastStateSig = "";
+    private long _lastDpiHealTick;
+    private const int WhKeyboardLl = 13;
+    private const int WmKeyDown = 0x0100;
+    private const int WmKeyUp = 0x0101;
+    private const int WmSysKeyDown = 0x0104;
+    private const int WmSysKeyUp = 0x0105;
+    private const uint VkLControl = 0xA2;
+    private const uint VkRControl = 0xA3;
+    private const long CtrlDoubleTapMs = 350;
 
-    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
-    private static extern nint SetWindowLongPtr(nint hwnd, int index, nint value);
-    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
-    private static extern nint CallWindowProcW(nint prev, nint hwnd, uint msg, nint wParam, nint lParam);
+    private delegate nint LowLevelKeyboardProc(int nCode, nint wParam, nint lParam);
+    private LowLevelKeyboardProc? _llKeyboardProc;
+    private nint _llKeyboardHook;
+    public bool DoubleTapCtrlJumpEnabled => _doubleTapCtrlEnabled;
 
-    /// <summary>子类化窗口过程：在 WPF/WindowChrome 之前拦截 WM_NCHITTEST，保证顶部/上角可缩放。</summary>
-    private void InstallHitTestSubclass()
+    public bool DoubleClickMinimizeEnabled => _doubleClickMinimize;
+
+    public void ToggleDoubleTapCtrlJump()
+    {
+        _doubleTapCtrlEnabled = !_doubleTapCtrlEnabled;
+        _settings.DoubleTapCtrlJump = _doubleTapCtrlEnabled;
+        _settings.Save();
+        if (_doubleTapCtrlEnabled) InstallCtrlDoubleTapHook(); else UninstallCtrlDoubleTapHook();
+        _log.Info($"setting: double-tap Ctrl jump = {_doubleTapCtrlEnabled}");
+    }
+
+    public void ToggleDoubleClickMinimize()
+    {
+        _doubleClickMinimize = !_doubleClickMinimize;
+        _settings.DoubleClickMinimize = _doubleClickMinimize;
+        _settings.Save();
+        _log.Info($"setting: double-click minimize = {_doubleClickMinimize}");
+    }
+
+    private bool _doubleTapCtrlEnabled;
+    private bool _doubleClickMinimize;
+    private bool _ctrlDoubleTapHookInstalled;
+    private bool _ctrlDown;
+    private bool _ctrlChordUsed;
+    private long _lastCtrlTapTick;
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern nint SetWindowsHookExW(int idHook, LowLevelKeyboardProc lpfn, nint hMod, uint dwThreadId);
+    [DllImport("user32.dll")] private static extern bool UnhookWindowsHookEx(nint hhk);
+    [DllImport("user32.dll")] private static extern nint CallNextHookEx(nint hhk, int nCode, nint wParam, nint lParam);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] private static extern nint GetModuleHandleW(string? name);
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct KbdLlHookStruct
+    {
+        public uint VkCode;
+        public uint ScanCode;
+        public uint Flags;
+        public uint Time;
+        public nuint ExtraInfo;
+    }
+    private long _lastChildClickTick;
+    private int _lastChildClickX;
+    private int _lastChildClickY;
+    private string _lastDpiHealSig = "";
+
+    /// <summary>
+    /// 兜底：Windows 偶尔不把 WM_DPICHANGED 送到 WPF（例如跨屏后 WPF DPI 仍停在旧值），
+    /// 这里检测 OS 窗口 DPI 与 WPF DPI 不一致时，自己发一条 WM_DPICHANGED，
+    /// 让 WPF 更新 DPI/布局（建议矩形用当前物理矩形，Windows 在 PMv2 下已自动调整过窗口大小）。
+    /// </summary>
+    private void SyncWpfDpiIfNeeded(nint hwnd, int osDpi)
+    {
+        try
+        {
+            if (WindowState != WindowState.Normal || _applyingResolution) return;
+            var wpfDpi = (int)Math.Round(GetPhysicalScale() * 96.0);
+            if (osDpi <= 0 || Math.Abs(osDpi - wpfDpi) < 8) return;
+            GetWindowRect(hwnd, out var r);
+            var sig = $"{osDpi}|{r.Left},{r.Top},{r.Right},{r.Bottom}|wpf{wpfDpi}";
+            var now = Environment.TickCount64;
+            if (sig == _lastDpiHealSig && now - _lastDpiHealTick < 1500) return;
+            _lastDpiHealSig = sig;
+            _lastDpiHealTick = now;
+            var rect = new NativeRect { Left = r.Left, Top = r.Top, Right = r.Right, Bottom = r.Bottom };
+            var ptr = Marshal.AllocHGlobal(Marshal.SizeOf<NativeRect>());
+            try
+            {
+                Marshal.StructureToPtr(rect, ptr, false);
+                var wp = ((nint)osDpi << 16) | (nint)(osDpi & 0xFFFF);
+                _log.Info($"dpi self-heal: os={osDpi} wpf={wpfDpi} rect=({r.Left},{r.Top},{r.Right},{r.Bottom}) -> WM_DPICHANGED");
+                SendMessage(hwnd, 0x02E0, wp, ptr);
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(ptr);
+            }
+            _log.Info($"dpi self-heal done: wpfDpi={GetPhysicalScale() * 96:F0} wpf={ActualWidth:F0}x{ActualHeight:F0}");
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"dpi self-heal failed: {ex.Message}");
+        }
+    }
+
+    private void LogStateIfChanged()
     {
         try
         {
             var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd == 0 || _origWndProc != 0) return;
-            _subclassProc = HitTestSubclassProc;
-            _subclassProcPtr = Marshal.GetFunctionPointerForDelegate(_subclassProc);
-            _origWndProc = SetWindowLongPtr(hwnd, -4, _subclassProcPtr);
-            _log.Info($"hit-test subclass installed orig=0x{_origWndProc:X}");
+            if (hwnd == 0) return;
+            GetWindowRect(hwnd, out var r);
+            var winDpi = (int)GetDpiForWindow(hwnd);
+            var winV2 = AreDpiAwarenessContextsEqual(GetWindowDpiAwarenessContext(hwnd), (nint)(-4));
+            SyncWpfDpiIfNeeded(hwnd, winDpi);
+            var sig = $"state={WindowState} mon={CurrentMonitorDevice()} dpi={GetPhysicalScale():F2} winDpi={winDpi} winV2={winV2} rect=({r.Left},{r.Top},{r.Right},{r.Bottom}) wpf={ActualWidth:F0}x{ActualHeight:F0}";
+            if (sig != _lastStateSig)
+            {
+                _lastStateSig = sig;
+                _log.Info("window: " + sig);
+            }
+        }
+        catch { }
+    }
+    /// <summary>把 WindowChrome 的缩放带从 WPF-UI 默认 4 DIP 扩到 8 DIP，便于抓取边缘/四角。</summary>
+    private void WidenResizeBorders()
+    {
+        try
+        {
+            var chrome = System.Windows.Shell.WindowChrome.GetWindowChrome(this);
+            if (chrome is null) return;
+            chrome.ResizeBorderThickness = new Thickness(8);
+            _log.Info($"resize border widened to 8 DIP (chrome={chrome.ResizeBorderThickness})");
         }
         catch (Exception ex)
         {
-            _log.Warn($"subclass failed: {ex.Message}");
+            _log.Warn($"widen resize border failed: {ex.Message}");
         }
     }
 
-    private nint HitTestSubclassProc(nint hwnd, uint msg, nint wParam, nint lParam)
+    /// <summary>安装全局低级键盘钩子，检测"单独连按两下 Ctrl"（不拦截/不修改任何按键）。</summary>
+    private void InstallCtrlDoubleTapHook()
     {
-        const uint WmNcHitTest = 0x0084;
-        if (msg == WmNcHitTest && WindowState == WindowState.Normal && GetWindowRect(hwnd, out var wr))
+        try
         {
-            var lp = lParam.ToInt64();
-            var sx = (short)(lp & 0xFFFF);
-            var sy = (short)((lp >> 16) & 0xFFFF);
-            var x = sx - wr.Left;
-            var y = sy - wr.Top;
-            var w = wr.Right - wr.Left;
-            var h = wr.Bottom - wr.Top;
-            const int edge = 8;
-            if (y < edge)
-            {
-                if (!_hitLogged) { _hitLogged = true; _log.Info($"subclass NCHITTEST top-edge hit ({x},{y}) size={w}x{h}"); }
-                if (x < edge) return new nint(13);
-                if (x > w - edge) return new nint(14);
-                return new nint(12);
-            }
-            if (x < edge) return new nint(10);
-            if (x > w - edge) return new nint(11);
+            if (_ctrlDoubleTapHookInstalled) return;
+            _llKeyboardProc = CtrlHookProc;
+            _llKeyboardHook = SetWindowsHookExW(WhKeyboardLl, _llKeyboardProc, GetModuleHandleW(null), 0);
+            _ctrlDoubleTapHookInstalled = _llKeyboardHook != 0;
+            if (_ctrlDoubleTapHookInstalled) _log.Info("global Ctrl double-tap hook installed");
+            else _log.Warn($"global Ctrl double-tap hook failed: err={Marshal.GetLastWin32Error()}");
         }
-        return CallWindowProcW(_origWndProc, hwnd, msg, wParam, lParam);
+        catch (Exception ex)
+        {
+            _log.Warn($"global Ctrl double-tap hook failed: {ex.Message}");
+        }
     }
-    private bool _resizeHitLogged;
+
+    private void UninstallCtrlDoubleTapHook()
+    {
+        try
+        {
+            if (_ctrlDoubleTapHookInstalled && _llKeyboardHook != 0)
+            {
+                UnhookWindowsHookEx(_llKeyboardHook);
+                _llKeyboardHook = 0;
+                _log.Info("global Ctrl double-tap hook uninstalled");
+            }
+            _ctrlDoubleTapHookInstalled = false;
+            _ctrlDown = false;
+            _ctrlChordUsed = false;
+            _lastCtrlTapTick = 0;
+        }
+        catch { }
+    }
+
+    /// <summary>全局键盘钩子：两次"干净的 Ctrl 轻按"（之间没按其它键）在 350ms 内 → 触发跳转。</summary>
+    private nint CtrlHookProc(int nCode, nint wParam, nint lParam)
+    {
+        try
+        {
+            if (nCode >= 0)
+            {
+                var info = Marshal.PtrToStructure<KbdLlHookStruct>(lParam);
+                var vk = info.VkCode;
+                var msg = (int)wParam;
+                var isDown = msg == WmKeyDown || msg == WmSysKeyDown;
+                var isUp = msg == WmKeyUp || msg == WmSysKeyUp;
+                var isCtrl = vk == VkLControl || vk == VkRControl;
+                if (isCtrl)
+                {
+                    if (isDown)
+                    {
+                        if (!_ctrlDown) { _ctrlDown = true; _ctrlChordUsed = false; }
+                    }
+                    else if (isUp && _ctrlDown)
+                    {
+                        _ctrlDown = false;
+                        if (_ctrlChordUsed)
+                        {
+                            _ctrlChordUsed = false;
+                            _lastCtrlTapTick = 0;
+                        }
+                        else
+                        {
+                            var now = Environment.TickCount64;
+                            if (_lastCtrlTapTick != 0 && now - _lastCtrlTapTick <= CtrlDoubleTapMs)
+                            {
+                                _lastCtrlTapTick = 0;
+                                Dispatcher.BeginInvoke(new Action(JumpCursorBetweenWindowAndVirtual));
+                            }
+                            else
+                            {
+                                _lastCtrlTapTick = now;
+                            }
+                        }
+                    }
+                }
+                else if (isDown)
+                {
+                    if (_ctrlDown) _ctrlChordUsed = true;
+                    _lastCtrlTapTick = 0;
+                }
+            }
+        }
+        catch { }
+        return CallNextHookEx(_llKeyboardHook, nCode, wParam, lParam);
+    }
+
+    /// <summary>
+    /// 光标在窗口 client area 且能映射到虚拟屏位置 -> 把鼠标移到虚拟屏对应位置；
+    /// 光标在虚拟屏区域内 -> 把鼠标移回窗口 client area 对应位置。全局快捷键触发。
+    /// </summary>
+    public void JumpCursorBetweenWindowAndVirtual()
+    {
+        if (!_outputReady || _applyingResolution || !IsVisible || WindowState == WindowState.Minimized) return;
+        try
+        {
+            if (!GetCursorPos(out var cp)) return;
+            if (!Host.TryGetSourceSize(out var srcW, out var srcH)) return;
+            if (!Host.TryGetChildSize(out var childW, out var childH) || childW <= 0 || childH <= 0) return;
+            if (!Host.TryGetChildScreenOrigin(out var originX, out var originY)) return;
+            RefreshOutputBounds();
+            var screen = _outputBounds;
+            var (scaleX, scaleY) = ScreenRenderer.ComputeScale(srcW, srcH, childW, childH);
+            var imgW = childW * scaleX;
+            var imgH = childH * scaleY;
+            var ox = (childW - imgW) / 2;
+            var oy = (childH - imgH) / 2;
+
+            // 1) 光标在虚拟屏区域 -> 移回窗口 client 对应位置
+            if (cp.X >= screen.Left && cp.X < screen.Right && cp.Y >= screen.Top && cp.Y < screen.Bottom)
+            {
+                var lx = cp.X - screen.Left;
+                var ly = cp.Y - screen.Top;
+                var cx = ox + lx * (imgW / srcW);
+                var cy = oy + ly * (imgH / srcH);
+                var tx = originX + (int)Math.Round(cx);
+                var ty = originY + (int)Math.Round(cy);
+                SetCursorPos(tx, ty);
+                _log.Info($"jump: virtual ({cp.X},{cp.Y}) -> window client ({tx},{ty})");
+                return;
+            }
+
+            // 2) 光标在窗口 client area（且在图像区域内）-> 移到虚拟屏对应位置
+            var clx = cp.X - originX;
+            var cly = cp.Y - originY;
+            if (clx < 0 || cly < 0 || clx >= childW || cly >= childH)
+            {
+                _log.Info($"jump ignored: cursor ({cp.X},{cp.Y}) not in client area");
+                return;
+            }
+            if (clx < ox || cly < oy || clx >= ox + imgW || cly >= oy + imgH)
+            {
+                _log.Info("jump ignored: cursor in letterbox area");
+                return;
+            }
+            var vx = (int)Math.Round((clx - ox) * (srcW / imgW));
+            var vy = (int)Math.Round((cly - oy) * (srcH / imgH));
+            vx = Math.Clamp(vx, 0, srcW - 1);
+            vy = Math.Clamp(vy, 0, srcH - 1);
+            var vtx = screen.Left + vx;
+            var vty = screen.Top + vy;
+            SetCursorPos(vtx, vty);
+            _log.Info($"jump: window client ({cp.X},{cp.Y}) -> virtual ({vtx},{vty})");
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"jump cursor failed: {ex.Message}");
+        }
+    }
 
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
@@ -376,64 +822,61 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         {
             _source = HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
             _source?.AddHook(WndProc);
+            if (_doubleTapCtrlEnabled) InstallCtrlDoubleTapHook();
         }
         catch (Exception ex)
         {
             _log.Warn($"hook failed: {ex.Message}");
         }
     }
-
-    /// <summary>Loaded 后重新挂一次钩子，确保我们的 WM_NCHITTEST 处理排在 WindowChrome 之前。</summary>
-    private void RehookWndProc()
-    {
-        try
-        {
-            _source ??= HwndSource.FromHwnd(new WindowInteropHelper(this).Handle);
-            _source?.RemoveHook(WndProc);
-            _source?.AddHook(WndProc);
-        }
-        catch { }
-    }
-
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
         const int WmParentNotify = 0x0210;
-        if (msg == WmParentNotify && ((long)wParam & 0xFFFF) == 0x0204) // WM_RBUTTONDOWN from child (render host)
+        if (msg == WmParentNotify)
         {
-            Dispatcher.BeginInvoke(new Action(() => ContextMenuRequested?.Invoke()));
-            return IntPtr.Zero;
+            var childEvent = (int)((long)wParam & 0xFFFF);
+            if (childEvent == 0x0204) // WM_RBUTTONDOWN from child (render host)
+            {
+                Dispatcher.BeginInvoke(new Action(() => ContextMenuRequested?.Invoke()));
+                return IntPtr.Zero;
+            }
+            if (childEvent == 0x0201) // WM_LBUTTONDOWN from child -> 自行判定双击
+            {
+                var lp = lParam.ToInt64();
+                var sx = (short)(lp & 0xFFFF);
+                var sy = (short)((lp >> 16) & 0xFFFF);
+                var now = Environment.TickCount64;
+                var dt = (long)GetDoubleClickTime();
+                var cx = Math.Max(2, GetSystemMetrics(36)); // SM_CXDOUBLECLK
+                var cy = Math.Max(2, GetSystemMetrics(37)); // SM_CYDOUBLECLK
+                var isDouble = _lastChildClickTick != 0
+                    && now - _lastChildClickTick <= dt
+                    && Math.Abs(sx - _lastChildClickX) <= cx
+                    && Math.Abs(sy - _lastChildClickY) <= cy;
+                if (isDouble)
+                {
+                    _lastChildClickTick = 0;
+                    Dispatcher.BeginInvoke(new Action(OnChildClientDoubleClick));
+                }
+                else
+                {
+                    _lastChildClickTick = now;
+                    _lastChildClickX = sx;
+                    _lastChildClickY = sy;
+                }
+            }
         }
 
-        const int WmNcHitTest = 0x0084;
-        if (msg == WmNcHitTest && WindowState == WindowState.Normal && GetWindowRect(hwnd, out var wr))
+        const int WmDpiChanged = 0x02E0;
+        if (msg == WmDpiChanged)
         {
-            var lp = lParam.ToInt64();
-            var sx = (short)(lp & 0xFFFF);
-            var sy = (short)((lp >> 16) & 0xFFFF);
-            var x = sx - wr.Left;
-            var y = sy - wr.Top;
-            var w = wr.Right - wr.Left;
-            var h = wr.Bottom - wr.Top;
-            const int edge = 8;
-            IntPtr hit = IntPtr.Zero;
-            if (y < edge)
+            try
             {
-                if (x < edge) hit = new IntPtr(13);          // HTTOPLEFT
-                else if (x > w - edge) hit = new IntPtr(14); // HTTOPRIGHT
-                else hit = new IntPtr(12);                   // HTTOP
+                var newDpi = (long)wParam & 0xFFFF;
+                var rect = Marshal.PtrToStructure<NativeRect>(lParam);
+                _log.Info($"WM_DPICHANGED (hook) dpi={newDpi} suggested=({rect.Left},{rect.Top},{rect.Right},{rect.Bottom})");
             }
-            else if (x < edge) hit = new IntPtr(10);         // HTLEFT
-            else if (x > w - edge) hit = new IntPtr(11);     // HTRIGHT
-            if (hit != IntPtr.Zero)
-            {
-                if (!_resizeHitLogged)
-                {
-                    _resizeHitLogged = true;
-                    _log.Info($"WM_NCHITTEST handled: hit={hit} at ({x},{y}) size={w}x{h}");
-                }
-                handled = true;
-                return hit;
-            }
+            catch { }
         }
 
         const int WmEnterSizeMove = 0x0231;
@@ -490,23 +933,14 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         try
         {
             SaveWindowPlacement();
-            ShowOverlay($"Applying {w} × {h} @ 60 Hz");
-            _cursor.Update(0, 0, false);
             var hz = GetWindowMonitorRefresh();
-            _log.Info($"custom resolution: begin {w}x{h}@{hz}");
+            ShowOverlay($"Applying {w} × {h} @ {hz} Hz");
+            _cursor.Update(0, 0, false);
+            _log.Info($"custom resolution: begin {w}x{h}@{hz} mem={MemoryText()}");
 
-            try
+            if (!ParsecDependency.WriteCustomResolution(w, h, hz, _log))
             {
-                using var baseKey = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry64);
-                using var key = baseKey.CreateSubKey(@"SOFTWARE\Parsec\vdd\0", true);
-                if (key is null) throw new InvalidOperationException("registry key open failed");
-                key.SetValue("width", w, RegistryValueKind.DWord);
-                key.SetValue("height", h, RegistryValueKind.DWord);
-                key.SetValue("hz", hz, RegistryValueKind.DWord);
-            }
-            catch (Exception ex)
-            {
-                _log.Warn($"custom resolution: registry failed: {ex.Message}");
+                _log.Warn("custom resolution: registry failed");
                 await SnapStandardModeAsync();
                 return;
             }
@@ -517,7 +951,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
             string replugError = "";
             var replugOk = await Task.Run(() =>
             {
-                var ok = ParsecHost.TryReplug(out var err);
+                var ok = ParsecHost.TryReplug(out var err, _log);
                 replugError = err;
                 return ok;
             });
@@ -584,7 +1018,8 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
                 Width = w / scale + chromeW;
                 Height = h / scale + chromeH;
             }
-            _log.Info($"custom resolution: applied {w}x{h} ok={ok} as {output.ShortName}");
+                var snapAfter = ParsecHost.VirtualDisplaySnapshot();
+            _log.Info($"custom resolution: applied {w}x{h} ok={ok} as {output.ShortName} virtualDisplays active={snapAfter.Count} nodes={snapAfter.Nodes} [{snapAfter.Names}] mem={MemoryText()}");
             if (!ok) await SnapStandardModeAsync();
         }
         catch (Exception ex)
@@ -655,14 +1090,14 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
                 await Task.Delay(700);
                 if (!_outputReady) return;
                 var (w, h) = GetFitResolution();
-                if (w < 320 || h < 200) return;
+                if (!IsResolutionSupported(w, h)) return;
                 if (_currentMode is { } m && m.Width == w && m.Height == h)
                 {
                     _log.Info($"startup fit: already {w}x{h}");
                     return;
                 }
                 _log.Info($"startup fit: request {w}x{h}");
-                SyncResolutionToWindow();
+                SyncResolutionToWindow(1.0);
             }
             catch (Exception ex)
             {
@@ -671,19 +1106,26 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         }), System.Windows.Threading.DispatcherPriority.Background);
     }
 
-    public async void SyncResolutionToWindow()
+    /// <summary>按 Normal 基准的倍率执行 Fit（1.0=Normal，0.5=减半，2/4/8=放大）。</summary>
+    public async void SyncResolutionToWindow(double scaleFactor = 1.0)
     {
         if (!_outputReady || _applyingResolution) return;
         try
         {
-            var (w, h) = GetFitResolution();
-            if (w < 320 || h < 200) return;
-            if (_currentMode is { } m && m.Width == w && m.Height == h)
+            var (bw, bh) = GetFitResolution();
+            var w = Math.Max(1, (int)Math.Round(bw * scaleFactor));
+            var h = Math.Max(1, (int)Math.Round(bh * scaleFactor));
+            if (!IsResolutionSupported(w, h))
             {
-                _log.Info($"sync resolution: already {w}x{h}");
+                _log.Warn($"sync resolution: factor={scaleFactor} target={w}x{h} unsupported -> ignored");
                 return;
             }
-            _log.Info($"sync resolution: request {w}x{h} hz={GetWindowMonitorRefresh()}");
+            if (_currentMode is { } m && m.Width == w && m.Height == h)
+            {
+                _log.Info($"sync resolution: already {w}x{h} factor={scaleFactor}");
+                return;
+            }
+            _log.Info($"sync resolution: request {w}x{h} hz={GetWindowMonitorRefresh()} factor={scaleFactor}");
             await ApplyCustomResolutionAsync(w, h);
         }
         catch (Exception ex)
@@ -779,6 +1221,55 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     private NativeRect _savedPlacementRect;
     private WindowState _savedPlacementState = WindowState.Normal;
 
+    [StructLayout(LayoutKind.Sequential)] private struct WinPoint { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] private struct WinRect { public int Left, Top, Right, Bottom; }
+    [StructLayout(LayoutKind.Sequential)]
+    private struct WindowPlacement
+    {
+        public int Length;
+        public int Flags;
+        public int ShowCmd;
+        public WinPoint MinPosition;
+        public WinPoint MaxPosition;
+        public WinRect NormalPosition;
+    }
+    [DllImport("user32.dll")] private static extern bool GetWindowPlacement(nint hwnd, ref WindowPlacement placement);
+    [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+
+    /// <summary>启动时按物理像素恢复窗口位置/大小（PerMonitorV2 下跨 DPI/多屏不会错位）。</summary>
+    private void ApplyStartupPlacement()
+    {
+        try
+        {
+            if (!_settings.WindowRectInPixels) return;
+            var w = _settings.WindowWidth;
+            var h = _settings.WindowHeight;
+            var x = _settings.WindowX;
+            var y = _settings.WindowY;
+            if (w < 480 || h < 320) return;
+            var vx = GetSystemMetrics(76); // SM_XVIRTUALSCREEN
+            var vy = GetSystemMetrics(77);
+            var vw = GetSystemMetrics(78);
+            var vh = GetSystemMetrics(79);
+            if (vw > 0 && vh > 0)
+            {
+                if (x > vx + vw - 120) x = vx + vw - 120;
+                if (y > vy + vh - 80) y = vy + vh - 80;
+                if (x + w < vx + 120) x = vx;
+                if (y + h < vy + 80) y = vy;
+            }
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != 0)
+            {
+                SetWindowPos(hwnd, 0, x, y, w, h, 0x0004 | 0x0010);
+                _log.Info($"startup placement (px): {x},{y} {w}x{h}");
+            }
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"startup placement failed: {ex.Message}");
+        }
+    }
     private void SaveWindowPlacement()
     {
         try
@@ -908,15 +1399,29 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
             return;
         }
 
+        UninstallCtrlDoubleTapHook();
         DetachSessionHooks();
         SetThreadExecutionState(0x80000000);
         _cursorTimer.Stop();
         _titleTimer.Stop();
         _cursor.Dispose();
-        _settings.WindowX = (int)Left;
-        _settings.WindowY = (int)Top;
-        _settings.WindowWidth = (int)Width;
-        _settings.WindowHeight = (int)Height;
+        var closeHwnd = new WindowInteropHelper(this).Handle;
+        var wp = new WindowPlacement { Length = Marshal.SizeOf<WindowPlacement>() };
+        if (closeHwnd != 0 && GetWindowPlacement(closeHwnd, ref wp))
+        {
+            _settings.WindowX = wp.NormalPosition.Left;
+            _settings.WindowY = wp.NormalPosition.Top;
+            _settings.WindowWidth = wp.NormalPosition.Right - wp.NormalPosition.Left;
+            _settings.WindowHeight = wp.NormalPosition.Bottom - wp.NormalPosition.Top;
+            _settings.WindowRectInPixels = true;
+        }
+        else
+        {
+            _settings.WindowX = (int)Left;
+            _settings.WindowY = (int)Top;
+            _settings.WindowWidth = (int)Width;
+            _settings.WindowHeight = (int)Height;
+        }
         _settings.AlwaysOnTop = Topmost;
         _settings.Save();
     }
@@ -929,6 +1434,47 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         System.Windows.Application.Current?.Shutdown();
     }
 
+    /// <summary>从托盘打开隐藏的窗口。</summary>
+    public void ShowFromTray()
+    {
+        try
+        {
+            Show();
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Activate();
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != 0) SetForegroundWindow(hwnd);
+            _log.Info("tray: show window");
+        }
+        catch (Exception ex) { _log.Warn($"show from tray failed: {ex.Message}"); }
+    }
+
+    /// <summary>从最小化恢复并激活（双击托盘时窗口处于最小化）。</summary>
+    public void RestoreFromTray()
+    {
+        try
+        {
+            if (WindowState == WindowState.Minimized) WindowState = WindowState.Normal;
+            Show();
+            Activate();
+            var hwnd = new WindowInteropHelper(this).Handle;
+            if (hwnd != 0) SetForegroundWindow(hwnd);
+            _log.Info("tray: restore from minimized");
+        }
+        catch (Exception ex) { _log.Warn($"restore from tray failed: {ex.Message}"); }
+    }
+
+    /// <summary>关闭到托盘（等价于点 X）。</summary>
+    public void HideToTray()
+    {
+        try
+        {
+            Hide();
+            _log.Info("tray: hide to tray");
+        }
+        catch { }
+    }
+
     public void ToggleTopMost()
     {
         Topmost = !Topmost;
@@ -936,6 +1482,9 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     }
 
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out PointI p);
+    [DllImport("user32.dll")] private static extern bool SetForegroundWindow(nint hwnd);
+    [DllImport("user32.dll")] private static extern uint GetDoubleClickTime();
+    [DllImport("user32.dll")] private static extern bool SetCursorPos(int x, int y);
     [StructLayout(LayoutKind.Sequential)] private struct PointI { public int X, Y; }
 
     private int _cursorDbg;
@@ -988,8 +1537,10 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
             if (_cursorDbg < 8) { _cursorDbg++; _log.Info($"cursor pos=({p.X},{p.Y}) out=({screen.Left},{screen.Top},{screen.Right},{screen.Bottom}) host={Host.ActualWidth:F0}x{Host.ActualHeight:F0}"); }
             var localX = p.X - screen.Left;
             var localY = p.Y - screen.Top;
-            var hostW = Host.ActualWidth;
-            var hostH = Host.ActualHeight;
+            // 光标映射统一用物理像素：Host 尺寸(DIP) × DPI 缩放，和子窗口屏幕原点/帧尺寸一致
+            var hostDpi = VisualTreeHelper.GetDpi(this).DpiScaleX;
+            var hostW = Host.ActualWidth * hostDpi;
+            var hostH = Host.ActualHeight * hostDpi;
             if (hostW <= 0 || hostH <= 0) return;
             if (!Host.TryGetSourceSize(out var srcW, out var srcH)) return;
             var (scaleX, scaleY) = ScreenRenderer.ComputeScale(srcW, srcH, (int)hostW, (int)hostH);
@@ -1012,6 +1563,42 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         }
     }
 }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
 
 
 

@@ -10,6 +10,7 @@ public sealed class CursorOverlay : IDisposable
     private nint _memDc;
     private nint _dib;
     private nint _dibBits;
+    private nint _oldBitmap;
     private int _width, _height, _hotX, _hotY;
 
     private const int WsPopup = unchecked((int)0x80000000);
@@ -57,10 +58,17 @@ public sealed class CursorOverlay : IDisposable
     public void SetShape(byte[] bgra, int width, int height, int hotX, int hotY)
     {
         if (width <= 0 || height <= 0) return;
+        if (_memDc != 0)
+        {
+            if (_oldBitmap != 0) { SelectObject(_memDc, _oldBitmap); _oldBitmap = 0; }
+            DeleteDC(_memDc);
+            _memDc = 0;
+        }
         if (_dib != 0) { DeleteObject(_dib); _dib = 0; }
-        if (_memDc != 0) { DeleteDC(_memDc); _memDc = 0; }
 
-        _memDc = CreateCompatibleDC(GetDC(0));
+        var screenDc = GetDC(0);
+        try { _memDc = CreateCompatibleDC(screenDc); }
+        finally { ReleaseDC(0, screenDc); }
         var bmi = new BitmapInfo
         {
             Header = new BitmapInfoHeader
@@ -70,7 +78,7 @@ public sealed class CursorOverlay : IDisposable
             },
         };
         _dib = CreateDIBSection(_memDc, ref bmi, 0, out _dibBits, 0, 0);
-        SelectObject(_memDc, _dib);
+        _oldBitmap = SelectObject(_memDc, _dib);
 
         var premul = new byte[width * height * 4];
         for (var i = 0; i < premul.Length; i += 4)
@@ -107,9 +115,15 @@ public sealed class CursorOverlay : IDisposable
     public void Dispose()
     {
         if (_hwnd != 0) { DestroyWindow(_hwnd); _hwnd = 0; }
+        if (_memDc != 0)
+        {
+            if (_oldBitmap != 0) { SelectObject(_memDc, _oldBitmap); _oldBitmap = 0; }
+            DeleteDC(_memDc);
+            _memDc = 0;
+        }
         if (_dib != 0) { DeleteObject(_dib); _dib = 0; }
-        if (_memDc != 0) { DeleteDC(_memDc); _memDc = 0; }
     }
 }
+
 
 

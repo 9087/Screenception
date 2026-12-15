@@ -10,7 +10,10 @@
     <AssemblyName>Screenception.Desktop</AssemblyName>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="WPF-UI" Version="4.0.3" />
+    <RuntimeHostConfigurationOption Include="Switch.System.Windows.DoNotScaleForDpiChanges" Value="false" />
+  </ItemGroup>
+  <ItemGroup>
+    <PackageReference Include="WPF-UI" Version="4.3.0" />
     <PackageReference Include="Hardcodet.NotifyIcon.Wpf" Version="2.0.1" />
     <PackageReference Include="Vortice.Direct3D11" Version="3.8.3" />
     <PackageReference Include="Vortice.DXGI" Version="3.8.3" />
@@ -26,6 +29,8 @@
     <None Include="..\..\tools\vdd\parsec\parsec-vdd.h" CopyToOutputDirectory="PreserveNewest" Link="tools\vdd\parsec\parsec-vdd.h" />
   </ItemGroup>
 </Project>
+
+
 
 
 

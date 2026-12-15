@@ -39,59 +39,79 @@ public sealed class DdaCapture : IDisposable
     {
         Output = output;
 
-        using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
-        var ar = factory.EnumAdapters1((uint)output.AdapterIndex, out var adapter);
-        if (ar.Failure || adapter is null)
-        {
-            throw new InvalidOperationException($"枚举 adapter#{output.AdapterIndex} 失败 (0x{ar.Code:X8})");
-        }
-
-        _adapter = adapter;
-
-        var or = _adapter.EnumOutputs((uint)output.OutputIndex, out var outputBase);
-        if (or.Failure || outputBase is null)
-        {
-            throw new InvalidOperationException($"枚举 output#{output.OutputIndex} 失败 (0x{or.Code:X8})");
-        }
-
+        IDXGIAdapter1? adapter = null;
+        IDXGIOutput1? output1 = null;
+        ID3D11Device? device = null;
+        ID3D11DeviceContext? context = null;
+        IDXGIOutputDuplication? duplication = null;
+        var featureLevel = FeatureLevel.Level_11_0;
         try
         {
-            _output1 = outputBase.QueryInterface<IDXGIOutput1>();
-        }
-        finally
-        {
-            outputBase.Dispose();
-        }
+            using var factory = DXGI.CreateDXGIFactory1<IDXGIFactory1>();
+            var ar = factory.EnumAdapters1((uint)output.AdapterIndex, out adapter);
+            if (ar.Failure || adapter is null)
+            {
+                throw new InvalidOperationException($"枚举 adapter#{output.AdapterIndex} 失败 (0x{ar.Code:X8})");
+            }
 
-        var dr = D3D11.D3D11CreateDevice(
-            _adapter,
-            DriverType.Unknown,
-            DeviceCreationFlags.BgraSupport,
-            new[] { FeatureLevel.Level_11_0 },
-            out var device,
-            out var featureLevel,
-            out var context);
+            var or = adapter.EnumOutputs((uint)output.OutputIndex, out var outputBase);
+            if (or.Failure || outputBase is null)
+            {
+                throw new InvalidOperationException($"枚举 output#{output.OutputIndex} 失败 (0x{or.Code:X8})");
+            }
 
-        if (dr.Failure || device is null || context is null)
-        {
-            throw new InvalidOperationException($"D3D11CreateDevice 失败 (0x{dr.Code:X8})");
+            try
+            {
+                output1 = outputBase.QueryInterface<IDXGIOutput1>();
+            }
+            finally
+            {
+                outputBase.Dispose();
+            }
+
+            var dr = D3D11.D3D11CreateDevice(
+                adapter,
+                DriverType.Unknown,
+                DeviceCreationFlags.BgraSupport,
+                new[] { FeatureLevel.Level_11_0 },
+                out device,
+                out featureLevel,
+                out context);
+
+            if (dr.Failure || device is null || context is null)
+            {
+                throw new InvalidOperationException($"D3D11CreateDevice 失败 (0x{dr.Code:X8})");
+            }
+
+            try
+            {
+                duplication = output1.DuplicateOutput(device);
+            }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException(
+                    "IDXGIOutput1::DuplicateOutput 失败。该输出可能是 DDA 拒绝的虚拟/间接显示输出，需回退 WGC。", ex);
+            }
+
+            _adapter = adapter;
+            _output1 = output1;
+            _device = device;
+            _context = context;
+            _duplication = duplication;
+            FeatureLevel = featureLevel;
+            adapter = null; output1 = null; device = null; context = null; duplication = null;
         }
-
-        _device = device;
-        _context = context;
-        FeatureLevel = featureLevel;
-
-        try
+        catch
         {
-            _duplication = _output1.DuplicateOutput(_device);
-        }
-        catch (Exception ex)
-        {
-            throw new InvalidOperationException(
-                "IDXGIOutput1::DuplicateOutput 失败。该输出可能是 DDA 拒绝的虚拟/间接显示输出，需回退 WGC。", ex);
+            // 构造失败时释放已经创建的 DXGI/D3D 对象，避免重试时泄漏设备/显存
+            duplication?.Dispose();
+            context?.Dispose();
+            device?.Dispose();
+            output1?.Dispose();
+            adapter?.Dispose();
+            throw;
         }
     }
-
     /// <summary>尝试取一帧。返回 false 表示在超时时间内没有新帧（桌面无变化），不是错误。</summary>
     public bool TryAcquire(int timeoutMs, out ID3D11Texture2D? texture, out IDXGIResource? resource, out OutduplFrameInfo frameInfo)
     {
@@ -209,4 +229,5 @@ public sealed class DdaCapture : IDisposable
         _adapter.Dispose();
     }
 }
+
 

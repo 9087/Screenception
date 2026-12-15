@@ -3,9 +3,11 @@
 namespace Screenception.Core;
 
 /// <summary>Windows 显示设备枚举（用于识别虚拟屏 + 找它的设备名）。</summary>
-public sealed record DisplayDeviceInfo(string DeviceName, string AdapterString, string MonitorString)
+public sealed record DisplayDeviceInfo(string DeviceName, string AdapterString, string MonitorString, int AdapterStateFlags = 0, int MonitorStateFlags = 0)
 {
     public bool IsVirtual => IsVirtualMonitor(MonitorString) || IsVirtualMonitor(AdapterString);
+    /// <summary>适配器与显示器都标记为 active（DISPLAY_DEVICE_ACTIVE 0x1）才算真正在用的显示器；历史 ghost 节点不算。</summary>
+    public bool IsActive => (AdapterStateFlags & 0x1) != 0 && (MonitorStateFlags & 0x1) != 0;
 
     public static bool IsVirtualMonitor(string? s) =>
         !string.IsNullOrEmpty(s) &&
@@ -53,7 +55,7 @@ public static class DisplayDevices
                 monitorString = monitor.DeviceString ?? "";
             }
 
-            list.Add(new DisplayDeviceInfo(adapterName, adapterString, monitorString));
+            list.Add(new DisplayDeviceInfo(adapterName, adapterString, monitorString, dd.StateFlags, monitor.StateFlags));
         }
 
         return list;
@@ -175,4 +177,5 @@ public readonly record struct DisplayMode(int Width, int Height, int Refresh)
 
     public override string ToString() => $"{Width}x{Height}@{Refresh}";
 }
+
 

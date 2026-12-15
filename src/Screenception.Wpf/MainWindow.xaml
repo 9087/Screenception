@@ -5,7 +5,7 @@
                  xmlns:local="clr-namespace:Screenception.Desktop"
                  Title="Screenception"
                  Width="1000" Height="700"
-                 WindowStartupLocation="CenterScreen">
+                 WindowStartupLocation="Manual">
     <Grid Background="{DynamicResource ApplicationBackgroundBrush}">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto" />
@@ -33,6 +33,7 @@
         </Grid>
     </Grid>
 </ui:FluentWindow>
+
 
 
 
