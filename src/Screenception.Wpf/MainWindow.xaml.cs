@@ -542,6 +542,19 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     private delegate nint LowLevelKeyboardProc(int nCode, nint wParam, nint lParam);
     private LowLevelKeyboardProc? _llKeyboardProc;
     private nint _llKeyboardHook;
+    public void OpenUrl(string url)
+    {
+        try
+        {
+            System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(url) { UseShellExecute = true });
+            _log.Info($"open url: {url}");
+        }
+        catch (Exception ex)
+        {
+            _log.Warn($"open url failed: {ex.Message}");
+        }
+    }
+
     public bool DoubleTapCtrlJumpEnabled => _doubleTapCtrlEnabled;
 
     public bool DoubleClickMinimizeEnabled => _doubleClickMinimize;
@@ -1563,6 +1576,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         }
     }
 }
+
 
 
 

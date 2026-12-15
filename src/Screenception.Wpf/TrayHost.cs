@@ -75,6 +75,10 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(new Separator());
         var help = new MenuItem { Header = "Help" };
         help.Items.Add(diag);
+        help.Items.Add(new Separator());
+        var github = new MenuItem { Header = "GitHub Repository" };
+        github.Click += (_, _) => window.OpenUrl("https://github.com/9087/Screenception");
+        help.Items.Add(github);
         menu.Items.Add(display);
         menu.Items.Add(help);
         menu.Items.Add(new Separator());
@@ -178,6 +182,7 @@ public sealed class TrayHost : IDisposable
 
     public void Dispose() => _tray.Dispose();
 }
+
 
 
 
