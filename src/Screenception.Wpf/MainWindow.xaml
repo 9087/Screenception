@@ -4,6 +4,7 @@
                  xmlns:ui="http://schemas.lepo.co/wpfui/2022/xaml"
                  xmlns:local="clr-namespace:Screenception.Desktop"
                  Title="Screenception"
+                 Icon="/Screenception.Desktop;component/Assets/app.ico"
                  Width="1000" Height="700"
                  WindowStartupLocation="Manual">
     <Grid Background="{DynamicResource ApplicationBackgroundBrush}">
@@ -11,7 +12,7 @@
             <RowDefinition Height="Auto" />
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
-        <ui:TitleBar x:Name="AppTitleBar" Grid.Row="0" Title="Screenception" />
+        <ui:TitleBar x:Name="AppTitleBar" Grid.Row="0" Title="Screenception" Icon="/Screenception.Desktop;component/Assets/app-icon.png" />
         <Grid Grid.Row="1" Background="Black">
             <local:RenderHost x:Name="Host" />
             <Border x:Name="PixelOverlay" Background="#D90A0A0C" Visibility="Collapsed">
@@ -33,6 +34,7 @@
         </Grid>
     </Grid>
 </ui:FluentWindow>
+
 
 
 

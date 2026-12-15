@@ -20,7 +20,7 @@ public sealed class TrayHost : IDisposable
         _tray = new TaskbarIcon
         {
             ToolTipText = "Screenception",
-            IconSource = BitmapSourceFromIcon(SystemIcons.Application),
+            IconSource = LoadAppIcon(),
         };
 
         var menu = new ContextMenu();
@@ -155,6 +155,22 @@ public sealed class TrayHost : IDisposable
         catch { }
     }
 
+    private static BitmapSource LoadAppIcon()
+    {
+        try
+        {
+            var stream = System.Windows.Application.GetResourceStream(
+                new Uri("/Screenception.Desktop;component/Assets/app.ico", UriKind.Relative))?.Stream;
+            if (stream is not null)
+            {
+                using var icon = new Icon(stream, new System.Drawing.Size(32, 32));
+                return BitmapSourceFromIcon(icon);
+            }
+        }
+        catch { }
+        return BitmapSourceFromIcon(SystemIcons.Application);
+    }
+
     private static BitmapSource BitmapSourceFromIcon(Icon icon)
     {
         return System.Windows.Interop.Imaging.CreateBitmapSourceFromHIcon(icon.Handle, Int32Rect.Empty, BitmapSizeOptions.FromEmptyOptions());
@@ -162,6 +178,7 @@ public sealed class TrayHost : IDisposable
 
     public void Dispose() => _tray.Dispose();
 }
+
 
 
 

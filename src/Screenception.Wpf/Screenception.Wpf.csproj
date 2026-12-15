@@ -6,9 +6,14 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+    <ApplicationIcon>Assets\app.ico</ApplicationIcon>
     <RootNamespace>Screenception.Desktop</RootNamespace>
     <AssemblyName>Screenception.Desktop</AssemblyName>
   </PropertyGroup>
+  <ItemGroup>
+    <Resource Include="Assets\app.ico" />
+    <Resource Include="Assets\app-icon.png" />
+  </ItemGroup>
   <ItemGroup>
     <RuntimeHostConfigurationOption Include="Switch.System.Windows.DoNotScaleForDpiChanges" Value="false" />
   </ItemGroup>
@@ -29,6 +34,7 @@
     <None Include="..\..\tools\vdd\parsec\parsec-vdd.h" CopyToOutputDirectory="PreserveNewest" Link="tools\vdd\parsec\parsec-vdd.h" />
   </ItemGroup>
 </Project>
+
 
 
 
