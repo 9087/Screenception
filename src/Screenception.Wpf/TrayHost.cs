@@ -1,4 +1,4 @@
-﻿using System.Drawing;
+using System.Drawing;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media.Imaging;
@@ -29,33 +29,18 @@ public sealed class TrayHost : IDisposable
         RebuildFitMenu(fit);
         fit.SubmenuOpened += (_, _) => RebuildFitMenu(fit);
 
-        var settingsMenu = new MenuItem { Header = "Settings" };
-        var jumpToggle = new MenuItem
+        var portalToggle = new MenuItem
         {
-            Header = "Double-tap Ctrl: Jump Cursor",
-            ToolTip = "Global: double-tap Ctrl to move the cursor between the window client area and the matching virtual-screen position.",
+            Header = "Auto Portal",
+            ToolTip = "On (default): move the cursor into the video area to control the virtual screen; move past the virtual screen edge to return to the window (leaving the virtual screen by any route brings the cursor back to the matching window edge). Off: normal window behavior, no automatic cursor jumps.",
             IsCheckable = true,
-            IsChecked = window.DoubleTapCtrlJumpEnabled,
+            IsChecked = window.AutoPortalEnabled,
         };
-        jumpToggle.Click += (_, _) =>
+        portalToggle.Click += (_, _) =>
         {
-            window.ToggleDoubleTapCtrlJump();
-            jumpToggle.IsChecked = window.DoubleTapCtrlJumpEnabled;
+            window.ToggleAutoPortal();
+            portalToggle.IsChecked = window.AutoPortalEnabled;
         };
-        var dblToggle = new MenuItem
-        {
-            Header = "Double-click Client Area: Minimize",
-            ToolTip = "When enabled, double-clicking the video/content area minimizes the window.",
-            IsCheckable = true,
-            IsChecked = window.DoubleClickMinimizeEnabled,
-        };
-        dblToggle.Click += (_, _) =>
-        {
-            window.ToggleDoubleClickMinimize();
-            dblToggle.IsChecked = window.DoubleClickMinimizeEnabled;
-        };
-        settingsMenu.Items.Add(jumpToggle);
-        settingsMenu.Items.Add(dblToggle);
         var always = new MenuItem { Header = "Always on Top", IsCheckable = true, IsChecked = window.Topmost };
         always.Click += (_, _) =>
         {
@@ -71,7 +56,7 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(fit);
         menu.Items.Add(new Separator());
         menu.Items.Add(always);
-        menu.Items.Add(settingsMenu);
+        menu.Items.Add(portalToggle);
         menu.Items.Add(new Separator());
         var help = new MenuItem { Header = "Help" };
         help.Items.Add(diag);
@@ -182,10 +167,6 @@ public sealed class TrayHost : IDisposable
 
     public void Dispose() => _tray.Dispose();
 }
-
-
-
-
 
 
 

@@ -1,4 +1,4 @@
-﻿using System.Runtime.InteropServices;
+using System.Runtime.InteropServices;
 using System.Windows.Threading;
 
 namespace Screenception.Desktop;
@@ -7,6 +7,7 @@ namespace Screenception.Desktop;
 public sealed class CursorOverlay : IDisposable
 {
     private nint _hwnd;
+    private nint _screenDc;
     private nint _memDc;
     private nint _dib;
     private nint _dibBits;
@@ -49,6 +50,7 @@ public sealed class CursorOverlay : IDisposable
 
     public CursorOverlay()
     {
+        _screenDc = GetDC(0);
         _hwnd = CreateWindowEx(
             WsExLayered | WsExTransparent | WsExToolWindow | WsExNoActivate,
             "static", "", WsPopup, -32000, -32000, 1, 1, 0, 0, 0, 0);
@@ -100,20 +102,31 @@ public sealed class CursorOverlay : IDisposable
         var size = new SizeI { Cx = _width, Cy = _height };
         var src = new PointI();
         var blend = new BlendFunction { BlendOp = 0, SourceConstantAlpha = 255, AlphaFormat = 1 };
-        var dc = GetDC(0);
+        var dc = _screenDc;
+        if (dc == 0) dc = GetDC(0);
         try
         {
-            if (UpdateLayeredWindow(_hwnd, dc, ref dst, ref size, _memDc, ref src, 0, ref blend, 2))
+            var ok = UpdateLayeredWindow(_hwnd, dc, ref dst, ref size, _memDc, ref src, 0, ref blend, 2);
+            if (!ok && dc == _screenDc)
+            {
+                // 显示器/会话变化后缓存的屏幕 DC 可能失效：重新取一次再试
+                ReleaseDC(0, _screenDc);
+                _screenDc = GetDC(0);
+                dc = _screenDc;
+                if (dc != 0) ok = UpdateLayeredWindow(_hwnd, dc, ref dst, ref size, _memDc, ref src, 0, ref blend, 2);
+            }
+            if (ok)
             {
                 // 强制保持在 TopMost 带最上层，否则会被 TopMost 的 WPF 主窗口盖住
                 SetWindowPos(_hwnd, new nint(-1), 0, 0, 0, 0, 0x0002 | 0x0001 | 0x0010); // NOMOVE|NOSIZE|NOACTIVATE
             }
         }
-        finally { ReleaseDC(0, dc); }
+        finally { if (dc != _screenDc) ReleaseDC(0, dc); }
     }
 
     public void Dispose()
     {
+        if (_screenDc != 0) { ReleaseDC(0, _screenDc); _screenDc = 0; }
         if (_hwnd != 0) { DestroyWindow(_hwnd); _hwnd = 0; }
         if (_memDc != 0)
         {
@@ -124,6 +137,4 @@ public sealed class CursorOverlay : IDisposable
         if (_dib != 0) { DeleteObject(_dib); _dib = 0; }
     }
 }
-
-
 

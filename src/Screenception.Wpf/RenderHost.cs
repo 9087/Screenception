@@ -19,6 +19,7 @@ public sealed class RenderHost : HwndHost
     private Thread? _thread;
     private volatile bool _running;
     private volatile int _width, _height;
+    private int _childW, _childH;
 
     // 仅渲染线程访问
     private DdaCapture? _capture;
@@ -46,6 +47,21 @@ public sealed class RenderHost : HwndHost
     private bool _cursorShapeLogged;
     private int _cursorW, _cursorH, _cursorHotX, _cursorHotY;
 
+    // 捕获帧探针：定位“画面一闪全白/全黑”究竟是捕获到的内容本身，还是显示链路的问题。
+    // 每帧把捕获纹理中心 64x64 拷到 staging 并读回，统计全白/全黑像素比例（异步一拍，基本不阻塞）。
+    private ID3D11Texture2D? _probeStaging;
+    private int _probeW, _probeH, _probeSrcW, _probeSrcH;
+    private bool _probePending;
+    private bool _probeUnsupportedLogged;
+    private int _probeLogErrors;
+    private long _probeFrames, _whiteFrames, _blackFrames;
+    private long _lastWhiteLogTick, _lastBlackLogTick;
+    private volatile string _lastFrameProbe = "";
+    public long ProbedFrameCount => Interlocked.Read(ref _probeFrames);
+    public long WhiteFrameCount => Interlocked.Read(ref _whiteFrames);
+    public long BlackFrameCount => Interlocked.Read(ref _blackFrames);
+    public string LastFrameProbe => _lastFrameProbe;
+
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode, SetLastError = true)]
     private static extern nint CreateWindowEx(int exStyle, string className, string windowName, int style,
         int x, int y, int width, int height, nint parent, nint menu, nint instance, nint param);
@@ -60,6 +76,7 @@ public sealed class RenderHost : HwndHost
     [DllImport("user32.dll")] private static extern bool GetWindowRect(nint hwnd, out WinRect rect);
 
     public nint ChildHandle => _hwnd;
+
 
     [DllImport("user32.dll")] private static extern bool GetClientRect(nint hwnd, out WinRect rect);
 
@@ -169,7 +186,8 @@ public sealed class RenderHost : HwndHost
     {
         var w = Math.Max(1, (int)ActualWidth);
         var h = Math.Max(1, (int)ActualHeight);
-        _hwnd = CreateWindowEx(0, "static", "", WsChild | WsVisible | WsClipChildren,
+        EnsureRenderChildClass();
+        _hwnd = CreateWindowEx(0, "ScreenceptionRenderChild", "", WsChild | WsVisible | WsClipChildren,
             0, 0, w, h, hwndParent.Handle, 0, 0, 0);
         _width = w;
         _height = h;
@@ -199,6 +217,9 @@ public sealed class RenderHost : HwndHost
         if (_hwnd == 0) return;
         var w = Math.Max(1, (int)rcBoundingBox.Width);
         var h = Math.Max(1, (int)rcBoundingBox.Height);
+        if (w == _childW && h == _childH) return;
+        _childW = w;
+        _childH = h;
         _width = w;
         _height = h;
         SetWindowPos(_hwnd, 0, 0, 0, w, h, SwpNoZOrder | SwpNoActivate);
@@ -283,7 +304,12 @@ public sealed class RenderHost : HwndHost
                 {
                     texture = tex;
                     resource = res;
+                    ProbeFrame(texture!);
                     CaptureCursorShape(frameInfo);
+                }
+                else
+                {
+                    DrainProbe();
                 }
 
                 try
@@ -311,6 +337,128 @@ public sealed class RenderHost : HwndHost
                 DisposeAll();
                 Thread.Sleep(_errorStreak >= 3 ? 600 : 300);
             }
+        }
+    }
+
+    private void ProbeFrame(ID3D11Texture2D texture)
+    {
+        DrainProbe();
+        if (_device is null || _context is null) return;
+        var desc = texture.Description;
+        if (desc.Format != Format.B8G8R8A8_UNorm && desc.Format != Format.R8G8B8A8_UNorm)
+        {
+            if (!_probeUnsupportedLogged)
+            {
+                _probeUnsupportedLogged = true;
+                _log.Info($"frame probe: unsupported format {desc.Format}");
+            }
+            return;
+        }
+        var srcW = (int)desc.Width;
+        var srcH = (int)desc.Height;
+        if (srcW < 4 || srcH < 4) return;
+        const int box = 64;
+        var w = Math.Min(box, srcW);
+        var h = Math.Min(box, srcH);
+        try
+        {
+            if (_probeStaging is null || _probeW != w || _probeH != h)
+            {
+                _probeStaging?.Dispose();
+                _probeStaging = _device.CreateTexture2D(new Texture2DDescription
+                {
+                    Width = (uint)w,
+                    Height = (uint)h,
+                    MipLevels = 1,
+                    ArraySize = 1,
+                    Format = desc.Format,
+                    SampleDescription = new SampleDescription(1, 0),
+                    Usage = ResourceUsage.Staging,
+                    BindFlags = BindFlags.None,
+                    CPUAccessFlags = CpuAccessFlags.Read,
+                    MiscFlags = ResourceOptionFlags.None,
+                });
+                _probeW = w;
+                _probeH = h;
+            }
+            var sx = Math.Max(0, srcW / 2 - w / 2);
+            var sy = Math.Max(0, srcH / 2 - h / 2);
+            _probeSrcW = srcW;
+            _probeSrcH = srcH;
+            _context.CopySubresourceRegion(_probeStaging, 0, 0, 0, 0, texture, 0,
+                new Vortice.Mathematics.Box(sx, sy, 0, sx + w, sy + h, 1));
+            _probePending = true;
+        }
+        catch (Exception ex)
+        {
+            _probePending = false;
+            if (_probeLogErrors++ < 2) _log.Warn($"frame probe copy failed: {ex.Message}");
+        }
+    }
+
+    private void DrainProbe()
+    {
+        if (!_probePending || _probeStaging is null || _context is null) return;
+        _probePending = false;
+        var mapped = false;
+        try
+        {
+            _context.Map(_probeStaging, 0, MapMode.Read, Vortice.Direct3D11.MapFlags.None, out var map);
+            mapped = true;
+            var pixels = _probeW * _probeH;
+            if (pixels <= 0) return;
+            long sum = 0;
+            var white = 0;
+            var black = 0;
+            var rowPitch = (int)map.RowPitch;
+            var data = map.DataPointer;
+            for (var y = 0; y < _probeH; y++)
+            {
+                var row = data + y * rowPitch;
+                for (var x = 0; x < _probeW; x++)
+                {
+                    var off = x * 4;
+                    var b = Marshal.ReadByte(row, off);
+                    var g = Marshal.ReadByte(row, off + 1);
+                    var r = Marshal.ReadByte(row, off + 2);
+                    sum += (r + g + b) / 3;
+                    if (r >= 232 && g >= 232 && b >= 232) white++;
+                    else if (r <= 10 && g <= 10 && b <= 10) black++;
+                }
+            }
+            var frames = Interlocked.Increment(ref _probeFrames);
+            var mean = (double)sum / pixels;
+            var wr = (double)white / pixels;
+            var br = (double)black / pixels;
+            _lastFrameProbe = $"frames={frames} mean={mean:F0} white={wr:P0} black={br:P0} src={_probeSrcW}x{_probeSrcH}";
+            if (wr >= 0.90)
+            {
+                var c = Interlocked.Increment(ref _whiteFrames);
+                var now = Environment.TickCount64;
+                var prev = Interlocked.Read(ref _lastWhiteLogTick);
+                if (now - prev > 250 && Interlocked.CompareExchange(ref _lastWhiteLogTick, now, prev) == prev)
+                {
+                    _log.Warn($"frame probe: WHITE frame #{c} white={wr:P0} mean={mean:F0} src={_probeSrcW}x{_probeSrcH}");
+                }
+            }
+            else if (br >= 0.98)
+            {
+                var c = Interlocked.Increment(ref _blackFrames);
+                var now = Environment.TickCount64;
+                var prev = Interlocked.Read(ref _lastBlackLogTick);
+                if (now - prev > 1500 && Interlocked.CompareExchange(ref _lastBlackLogTick, now, prev) == prev)
+                {
+                    _log.Info($"frame probe: black frame #{c} black={br:P0} mean={mean:F0} src={_probeSrcW}x{_probeSrcH}");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            if (_probeLogErrors++ < 2) _log.Warn($"frame probe read failed: {ex.Message}");
+        }
+        finally
+        {
+            if (mapped) { try { _context.Unmap(_probeStaging, 0); } catch { } }
         }
     }
 
@@ -461,6 +609,8 @@ public sealed class RenderHost : HwndHost
             _backBuffer?.Dispose(); _backBuffer = null;
             _swapChain?.Dispose(); _swapChain = null;
             _capture?.Dispose(); _capture = null;
+            _probeStaging?.Dispose(); _probeStaging = null;
+            _probePending = false;
             _device = null;
             _context = null;
             _placeholderDeviceOnly = false;
@@ -477,6 +627,13 @@ public sealed class RenderHost : HwndHost
     private static nint _overlayBrush;
     private static readonly WndProcDelegate OverlayProcDelegate = OverlayWndProc;
     private static nint _overlayProcPtr;
+    // 主渲染子窗口用自定义窗口类：不要系统 "static" 的浅色背景，也不做 GDI 擦除，
+    // 避免子窗口被 invalidate/暴露时闪一帧白色（内容区连同上下黑边一起白）。
+    private static bool _renderChildClassRegistered;
+    private static readonly object RenderChildClassLock = new();
+    private static nint _renderChildBrush;
+    private static readonly WndProcDelegate RenderChildProcDelegate = RenderChildWndProc;
+    private static nint _renderChildProcPtr;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
     private struct WndClassW
@@ -554,6 +711,38 @@ public sealed class RenderHost : HwndHost
         return DefWindowProc(hwnd, msg, wparam, lparam);
     }
 
+    private void EnsureRenderChildClass()
+    {
+        if (_renderChildClassRegistered) return;
+        lock (RenderChildClassLock)
+        {
+            if (_renderChildClassRegistered) return;
+            _renderChildBrush = CreateSolidBrush(0x000000); // 黑底
+            var wc = new WndClassW
+            {
+                Style = 0x0003, // CS_HREDRAW | CS_VREDRAW
+                LpfnWndProc = _renderChildProcPtr != 0 ? _renderChildProcPtr : (_renderChildProcPtr = Marshal.GetFunctionPointerForDelegate(RenderChildProcDelegate)),
+                HbrBackground = _renderChildBrush,
+                LpszClassName = "ScreenceptionRenderChild",
+            };
+            RegisterClassW(ref wc);
+            _renderChildClassRegistered = true;
+        }
+    }
+
+    private static nint RenderChildWndProc(nint hwnd, uint msg, nint wparam, nint lparam)
+    {
+        // 不给 GDI 机会刷背景（系统 "static" 默认是浅色）；画面完全由 D3D swapchain 提供。
+        if (msg == WmEraseBkgnd) return 1;
+        if (msg == WmPaint)
+        {
+            BeginPaint(hwnd, out var ps);
+            EndPaint(hwnd, ref ps);
+            return 0;
+        }
+        return DefWindowProc(hwnd, msg, wparam, lparam);
+    }
+
     private void PaintPlaceholder(nint hwnd)
     {
         var ps = BeginPaint(hwnd, out var paint);
@@ -621,13 +810,6 @@ public sealed class RenderHost : HwndHost
         if (!_placeholderActive) ShowWindow(_placeholderOverlayHwnd, 0); // 防竞态：已清除则立刻隐藏
     }
 }
-
-
-
-
-
-
-
 
 
 

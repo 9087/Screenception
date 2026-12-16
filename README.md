@@ -1,4 +1,4 @@
-﻿# Screenception
+# Screenception
 
 <img src="src/Screenception.Wpf/Assets/app-icon.png" width="96" align="right" alt="Screenception icon">
 
@@ -19,11 +19,14 @@ Screenception window.
 - **High-DPI and multi-monitor friendly** — the window and its title bar scale correctly
   when moved between monitors with different Windows scaling; the virtual display refresh
   rate follows the monitor the window is on.
-- **Cursor integration** — the cursor on the virtual screen is drawn inside the window, and
-  **double-tap Ctrl** jumps the pointer between the window and the virtual screen.
+- **Auto Portal** — move the cursor into the window's video area and it automatically takes
+  control of the virtual screen at the matching position; move it past the virtual screen
+  edge and it comes back to the window. No modifier keys, no clicking "through" the window:
+  clicks, double-clicks, right-clicks, middle-clicks, wheel, drag and autoscroll all work
+  natively on the virtual screen.
 - **Tray-first workflow** — closing the window hides it to the tray; the tray icon shows /
-  hides / restores it, and the same menu is available by right-clicking inside the window.
-- **Handy window gestures** — double-click the client area to minimize; `Esc` hides to tray.
+  hides / restores it, and the same menu is available by right-clicking the title bar.
+- **Handy window gestures** — `Esc` hides to tray; right-click the title bar for the menu.
 - **Single instance**, English UI, settings saved per user.
 
 ## Requirements
@@ -105,9 +108,11 @@ base resolution.
   | Minimized | Restores the window |
   | Visible and not minimized | Hides the window to the tray |
 
-- **Tray right-click** opens the menu below. **Right-clicking inside the window** opens the
-  same menu at the cursor.
-- **Double-click the client area** (the video area) minimizes the window.
+- **Tray right-click** opens the menu below. **Right-clicking the title bar** opens the
+  same menu.
+- **Right-clicking / double-clicking the video area** is sent to whatever is on the virtual
+  screen at that position (native behaviour of the target); the client area has no window
+  menu or double-click-to-minimize gesture.
 - **`Esc`** hides the window to the tray.
 - **Exit** in the menu quits Screenception and removes the virtual monitor.
 
@@ -118,41 +123,57 @@ Fit Resolution to Window ▸
     ×0.5 / ×1 / ×2 / ×4 / ×8
 ────────────────
 Always on Top
-Settings ▸
-    Double-tap Ctrl: Jump Cursor
-    Double-click Client Area: Minimize
+Auto Portal
 ────────────────
 Display Settings
 Help ▸
     Copy Diagnostics
+    ────────────
+    GitHub Repository
 ────────────────
 Exit
 ```
 
 - **Always on Top** pins the window above other windows.
-- **Settings** — toggles for the two optional gestures below; saved between runs.
+- **Auto Portal** — enables the automatic cursor portal (default on; details in the item's
+  tooltip); saved between runs. Turn it off to get plain window behaviour (the cursor stays
+  in the window and clicks in the video area do nothing).
 - **Display Settings** — opens Windows' display settings (where the virtual monitor can be
   positioned, made primary, scaled, etc.).
 
-### Double-tap Ctrl: jump the cursor
+### Auto Portal: the window as a doorway to the virtual screen
 
-With **Settings → Double-tap Ctrl: Jump Cursor** enabled (default on):
+With **Auto Portal** enabled (default on):
 
-- Put the mouse over the content in the Screenception window and **tap Ctrl twice quickly**
-  (within about 0.35 s, without pressing other keys in between). The pointer jumps to the
-  matching position on the virtual screen.
-- Tap Ctrl twice again while the pointer is on the virtual screen: it jumps back to the
-  matching position inside the window.
-- Works even when the Screenception window is not focused, and is ignored when the window is
-  hidden or minimized.
-- The shortcut is global; it does not block or alter any normal Ctrl shortcuts.
-
-### Double-click to minimize
-
-With **Settings → Double-click Client Area: Minimize** enabled (default on), double-clicking
-the video/content area minimizes the window to the taskbar. Double-clicking the title bar
-keeps the standard Windows behaviour (maximize / restore). Disable this toggle if you do not
-want the gesture.
+- **Enter**: move the physical cursor into the video area of the window. It is immediately
+  moved to the matching position on the virtual screen, so from then on the mouse controls
+  the virtual desktop directly — clicking, double-clicking, right-clicking, middle-clicking,
+  wheel, dragging and autoscroll are all native; the cursor is still drawn inside the window
+  so it looks like you are simply using the window.
+- This also applies when the pointer reaches the virtual screen **directly** from an adjacent
+  physical monitor (without going through the window picture): while it is on the virtual
+  screen it is treated as inside, and when it leaves the virtual screen it is brought back to
+  the matching window edge.
+- **Leave**: move the cursor to an edge of the virtual screen. It is moved back to the
+  matching window edge, just outside the video area, so it looks like the cursor left the
+  window onto the desktop. This works even when the virtual screen has no physical monitor
+  next to that edge: the app reads the raw mouse movement and treats continued movement
+  against the edge as "leave".
+- Moving back into the video area enters again. If the window itself touches the edge of
+  the desktop, the exit point can be clamped back inside the picture; in that case move
+  the cursor inward (away from that edge) to enter again, or move it to the title bar and
+  leave from there.
+- Only the **picture area** is the portal; black letterbox bars are not. Entering through
+  a bar does nothing until the cursor reaches the picture.
+- While a mouse button is held (dragging a window, a menu, a selection) the portal does not
+  jump in or out; it re-evaluates when the button is released.
+- Moving or resizing the Screenception window from its title bar / borders still works as a
+  normal window; the portal only reacts inside the picture area.
+- The title bar right-click menu and the tray menu are always available; use them to
+  disable Auto Portal or exit.
+- Keyboard focus follows normal Windows rules: clicking the virtual screen activates the
+  window you clicked on the virtual desktop, so typing goes there; clicking the title bar
+  activates Screenception.
 
 ### Diagnostics
 
@@ -197,4 +218,3 @@ installer.
 ## License
 
 See [LICENSE](LICENSE).
-
