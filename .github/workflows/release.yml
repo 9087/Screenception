@@ -1,4 +1,4 @@
-﻿name: Release
+name: Release
 
 on:
   push:
@@ -22,15 +22,15 @@ jobs:
         with:
           dotnet-version: '9.0.x'
 
-      - name: Restore dependencies
-        run: dotnet restore Screenception.sln
-
-      - name: Publish
-        run: dotnet publish src/Screenception.Wpf/Screenception.Wpf.csproj -c Release -o publish_output --nologo
+      - name: Publish self-contained Windows x64 app
+        run: dotnet publish src/Screenception.Wpf/Screenception.Wpf.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -o publish_output --nologo
 
       - name: Create ZIP archive
         shell: pwsh
         run: |
+          foreach ($file in 'Screenception.Desktop.exe', 'coreclr.dll', 'PresentationFramework.dll', 'tools/vdd/parsec/parsec-vdd-0.45.0.0.exe') {
+            if (!(Test-Path "publish_output/$file" -PathType Leaf)) { throw "Missing release file: $file" }
+          }
           $zipName = "Screenception-win-x64.zip"
           Compress-Archive -Path "publish_output\*" -DestinationPath $zipName -Force
 
@@ -60,6 +60,7 @@ jobs:
           release_name: Latest
           body: |
             Latest build (${{ steps.get_time.outputs.current_time }}) from ${{ github.ref_name }}.
+            Windows x64, self-contained. No separate .NET Desktop Runtime installation required.
           draft: false
           prerelease: false
 

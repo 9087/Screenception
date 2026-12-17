@@ -34,14 +34,14 @@ Screenception window.
 - Windows 10 (2004+) or Windows 11, x64
 - [Parsec Virtual Display Driver](https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe) —
   bundled with Screenception; installed automatically on first run if missing
-- .NET 9 Desktop Runtime (or use the build from source)
+- The Windows x64 release includes the .NET 9 Desktop Runtime. Building from source requires the .NET 9 SDK.
 
 Screenception runs as Administrator (one UAC prompt at launch), which it needs to manage
 the virtual display and its custom resolution.
 
 ## Getting started
 
-1. Download `Screenception-win-x64.zip` from the
+1. Download the timestamped `Screenception-*.zip` from the
    [latest release](https://github.com/9087/Screenception/releases/latest) and extract it.
 2. Run `Screenception.Desktop.exe` and accept the UAC prompt.
 3. The main window opens, a virtual monitor is created, and after a moment the window shows
@@ -209,11 +209,12 @@ When reporting an issue, please include:
 
 ```powershell
 dotnet build Screenception.sln
-dotnet publish src/Screenception.Wpf/Screenception.Wpf.csproj -c Release -o publish
+dotnet publish src/Screenception.Wpf/Screenception.Wpf.csproj -c Release -r win-x64 --self-contained true -p:DebugType=None -o publish_output
 ```
 
-The release ZIP contains the published application including the bundled Parsec VDD
-installer.
+Zip the contents of `publish_output` to match the Windows x64 release. It includes
+the .NET Desktop Runtime and the Parsec VDD installer. A regular `dotnet build`
+remains framework-dependent.
 
 ## License
 
