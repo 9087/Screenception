@@ -31,15 +31,32 @@ public sealed class TrayHost : IDisposable
 
         var portalToggle = new MenuItem
         {
-            Header = "Auto Portal",
-            ToolTip = "On (default): move the cursor into the video area to control the virtual screen; move past the virtual screen edge to return to the window (leaving the virtual screen by any route brings the cursor back to the matching window edge). Off: normal window behavior, no automatic cursor jumps.",
+            Header = "Mouse Capture (Double Ctrl)",
+            ToolTip = "Tap Ctrl twice over the picture or on the virtual display to switch at the matching position, even while dragging. Nothing happens elsewhere.",
             IsCheckable = true,
-            IsChecked = window.AutoPortalEnabled,
+            IsChecked = window.MouseCaptureEnabled,
+        };
+        var cursorLock = new MenuItem
+        {
+            Header = "Lock Cursor to Virtual Display",
+            ToolTip = "Keep the cursor inside the virtual display until you double-tap Ctrl. Hold Ctrl+Alt+F12 for emergency release.",
+            IsCheckable = true,
+            IsChecked = window.CursorLockEnabled,
+        };
+        cursorLock.Click += (_, _) =>
+        {
+            window.SetCursorLock(cursorLock.IsChecked);
+            cursorLock.IsChecked = window.CursorLockEnabled;
+        };
+        menu.Opened += (_, _) =>
+        {
+            portalToggle.IsChecked = cursorLock.IsEnabled = window.MouseCaptureEnabled;
+            cursorLock.IsChecked = window.CursorLockEnabled;
         };
         portalToggle.Click += (_, _) =>
         {
-            window.ToggleAutoPortal();
-            portalToggle.IsChecked = window.AutoPortalEnabled;
+            window.ToggleMouseCapture();
+            portalToggle.IsChecked = window.MouseCaptureEnabled;
         };
         var always = new MenuItem { Header = "Always on Top", IsCheckable = true, IsChecked = window.Topmost };
         always.Click += (_, _) =>
@@ -57,6 +74,7 @@ public sealed class TrayHost : IDisposable
         menu.Items.Add(new Separator());
         menu.Items.Add(always);
         menu.Items.Add(portalToggle);
+        menu.Items.Add(cursorLock);
         menu.Items.Add(new Separator());
         var help = new MenuItem { Header = "Help" };
         help.Items.Add(diag);
@@ -167,12 +185,6 @@ public sealed class TrayHost : IDisposable
 
     public void Dispose() => _tray.Dispose();
 }
-
-
-
-
-
-
 
 
 

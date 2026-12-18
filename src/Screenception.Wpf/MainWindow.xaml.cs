@@ -47,7 +47,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         InitializeComponent();
         _output = DummyOutput;
         _log = log;
-        _autoPortalEnabled = _settings.AutoPortal;
+        _switchEnabled = _settings.AutoPortal;
         Host.Setup(null);
         Topmost = _settings.AlwaysOnTop;
         WindowStartupLocation = WindowStartupLocation.Manual;
@@ -96,8 +96,8 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         };
         _cursorTimer = new DispatcherTimer(DispatcherPriority.Input) { Interval = TimeSpan.FromMilliseconds(8) };
         _cursorTimer.Tick += (_, _) => UpdateCursor();
-        _portalTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(PortalPollMs) };
-        _portalTimer.Tick += (_, _) => PortalTick();
+        _switchTimer = new DispatcherTimer(DispatcherPriority.Normal) { Interval = TimeSpan.FromMilliseconds(50) };
+        _switchTimer.Tick += (_, _) => CheckCapture();
         if (_fallbackCursor is not null) _cursor.SetShape(_fallbackCursor, VirtualCursor.Width, VirtualCursor.Height, 0, 0);
         _currentMode = null;
         _outputBounds = new DisplayRect(0, 0, 1, 1);
@@ -106,7 +106,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         AttachSessionHooks();
         SetThreadExecutionState(0x80000003); // CONTINUOUS | SYSTEM_REQUIRED | DISPLAY_REQUIRED
         _cursorTimer.Start();
-        _portalTimer.Start();
+        _switchTimer.Start();
         _titleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _titleTimer.Tick += (_, _) => { UpdateTitle(); LogStateIfChanged(); };
         _titleTimer.Start();
@@ -382,7 +382,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
             sb.AppendLine($"memory: {MemoryText()}");
             sb.AppendLine($"renderProbe: probed={Host.ProbedFrameCount} whiteFrames={Host.WhiteFrameCount} blackFrames={Host.BlackFrameCount} last='{Host.LastFrameProbe}'");
             sb.AppendLine($"screenProbe: probed={Interlocked.Read(ref _screenProbed)} whiteFrames={Interlocked.Read(ref _screenWhite)} last='{_lastScreenProbe}'");
-            sb.AppendLine($"portal: enabled={_autoPortalEnabled} inside={_portalInside} guard={_portalGuard}({_portalGuardEdge}) cand={_portalCandKind}(+{( _portalCandStartMs > 0 ? Environment.TickCount64 - _portalCandStartMs : 0)}ms, raw={_portalCandRawDx},{_portalCandRawDy}) entries={Interlocked.Read(ref _portalEntries)} adopts={Interlocked.Read(ref _portalAdopts)} exits={Interlocked.Read(ref _portalExits)} edgeExits={Interlocked.Read(ref _portalEdgeExits)} guardHits={Interlocked.Read(ref _portalGuardCount)} trial=first-crossing rejected={_portalRejected} rawAccum=({_rawDx},{_rawDy}) lastInside=({_portalLastInsideX},{_portalLastInsideY}) last='{_portalLastLog}'");
+            sb.AppendLine($"Double Ctrl: enabled={MouseCaptureEnabled} captured={_returnPoint.HasValue} lock={CursorLockEnabled} clip={_clipStatus} dragRelocks={_dragRelocks} keyboard={_rawRegistered} boundary={_boundary.Status} blocked={_boundary.Blocked}");
             sb.AppendLine($"cursor: fastUpdates={Interlocked.Read(ref _cursorFastUpdates)} ticks={_cursorTicks} shapeVer={_cursorShapeVersion} intervalMs={CursorFastMinIntervalMs} overlayVisible={_cursorOverlayVisible} mapValid={_cursorMapValid}");
             var vsnap = ParsecHost.VirtualDisplaySnapshot();
             sb.AppendLine($"virtualDisplays: active={vsnap.Count} nodes={vsnap.Nodes} [{vsnap.Names}]");
@@ -459,7 +459,6 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
                 }
             }
             catch { }
-            _trace.AppendTo(sb);
             sb.AppendLine("---- wpf log tail ----");
             sb.AppendLine(Tail(Path.Combine(Path.GetTempPath(), "screenception-wpf.log"), 120));
             sb.AppendLine("---- render log tail ----");
@@ -510,6 +509,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     /// <summary>依赖就绪后把虚拟输出接到同一个窗口上。</summary>
     public void AttachOutput(DisplayOutput output)
     {
+        ReleasePointer(true);
         _output = output;
         _outputReady = true;
         _currentMode = DisplayModes.GetCurrent(output.ShortName);
@@ -565,35 +565,10 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     private long _screenProbed, _screenWhite;
     private long _lastScreenWhiteLogTick;
     private volatile string _lastScreenProbe = "";
-    // Auto Portal（简化版）：一个 5ms 轮询执行器负责所有状态切换；
-    // Raw Input 只累计位移（贴边继续推的判断）和驱动高频光标 overlay，不在输入回调里改状态/动光标。
-    // 规则：光标在窗口画面区且无按键 → 物理光标放到虚拟屏对应位置（内缩几像素）；
-    //       光标离开虚拟屏 → 物理光标放回窗口对应边缘（外移几像素）；拖拽时等松手；落位没生效就下一拍重试。
-    private bool _autoPortalEnabled;
-    private bool _portalInside;
-    private bool _portalGuard;              // 窗口贴屏幕边：退出落点被夹回画面区内，需向内移动才能再进入
-    private int _portalGuardEdge;           // bit: 1 left, 2 right, 4 top, 8 bottom
-    private int _portalLastInsideX, _portalLastInsideY; // 最后一次确实在虚拟屏内的位置（退出路径起点）
-    private int _portalEntryX, _portalEntryY;           // 进入点（Reset 映射失败时的兜底）
-    private long _portalRejected;
-    private enum PortalIntent { None, Enter, Cross, Push }
-    private PortalIntent _portalCandKind;
-    private long _portalCandStartMs;
-    private int _portalCandRawDx, _portalCandRawDy;
-    private int _exitEdge, _exitX, _exitY;
-    private bool _pushRepeated;
-    private const int EntryMs = 30, CrossMs = 20, PushMs = 30;
-    private const int PortalEntryConfirmPx = 10;
-    private int _rawDx, _rawDy;             // 两拍之间累计的 Raw 位移
-    private bool _rawAbsLogged;
-    private DispatcherTimer? _portalTimer;
-    private long _portalEntries, _portalAdopts, _portalExits, _portalEdgeExits, _portalGuardCount;
-    private const int PortalPollMs = 5;
-    private const int PortalExitMarginPx = 8;
-    private const int PortalEntryInsetV = 6;
+    private readonly DispatcherTimer _switchTimer;
     private nint _rawInputBuf;
     private const int RawInputBufferSize = 256;
-    private volatile string _portalLastLog = "";
+
     public void OpenUrl(string url)
     {
         try
@@ -607,31 +582,10 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    public bool AutoPortalEnabled => _autoPortalEnabled;
-
-    public void ToggleAutoPortal()
-    {
-        _autoPortalEnabled = !_autoPortalEnabled;
-        _settings.AutoPortal = _autoPortalEnabled;
-        _settings.Save();
-        if (!_autoPortalEnabled) ResetPortal(true);
-        _log.Info($"setting: auto portal = {_autoPortalEnabled}");
-    }
-
-    // Raw Input：物理鼠标的相对位移（即使光标被屏幕/虚拟屏边缘夹住，lLastX/lLastY 仍持续变化），
-    // 用于判断“光标已经到边缘、还在继续往外推 → 想移出去/想进入”。
     [StructLayout(LayoutKind.Sequential)]
     private struct RawInputDevice { public ushort UsagePage, Usage; public uint Flags; public nint Target; }
     [StructLayout(LayoutKind.Sequential)]
     private struct RawInputHeader { public uint Type, Size; public nint Device, WParam; }
-    [StructLayout(LayoutKind.Explicit)]
-    private struct RawMouse
-    {
-        [FieldOffset(0)] public ushort Flags;
-        [FieldOffset(12)] public int LastX;
-        [FieldOffset(16)] public int LastY;
-        [FieldOffset(20)] public uint ExtraInformation;
-    }
     [DllImport("user32.dll", SetLastError = true)]
     private static extern bool RegisterRawInputDevices(RawInputDevice[] devices, uint numDevices, uint size);
     [DllImport("user32.dll", SetLastError = true)]
@@ -639,9 +593,6 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     private const int WmInput = 0x00FF;
     private const uint RidInput = 0x10000003;
     private const uint RidEvInputSink = 0x00000100;
-    private const ushort RiTypeMouse = 0;
-    private const ushort RiMouseMoveAbsolute = 0x0001;
-    private const int PortalEdgeLeft = 1, PortalEdgeRight = 2, PortalEdgeTop = 4, PortalEdgeBottom = 8;
     private string _lastDpiHealSig = "";
 
     /// <summary>
@@ -803,69 +754,6 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    /// <summary>
-    /// 光标在窗口 client area 且能映射到虚拟屏位置 -> 把鼠标移到虚拟屏对应位置；
-    /// 光标在虚拟屏区域内 -> 把鼠标移回窗口 client area 对应位置。全局快捷键触发。
-    /// </summary>
-    public void JumpCursorBetweenWindowAndVirtual()
-    {
-        if (!_outputReady || _applyingResolution || !IsVisible || WindowState == WindowState.Minimized) return;
-        try
-        {
-            if (!GetCursorPos(out var cp)) return;
-            if (!Host.TryGetSourceSize(out var srcW, out var srcH)) return;
-            if (!Host.TryGetChildSize(out var childW, out var childH) || childW <= 0 || childH <= 0) return;
-            if (!Host.TryGetChildScreenOrigin(out var originX, out var originY)) return;
-            RefreshOutputBounds();
-            var screen = _outputBounds;
-            var (scaleX, scaleY) = ScreenRenderer.ComputeScale(srcW, srcH, childW, childH);
-            var imgW = childW * scaleX;
-            var imgH = childH * scaleY;
-            var ox = (childW - imgW) / 2;
-            var oy = (childH - imgH) / 2;
-
-            // 1) 光标在虚拟屏区域 -> 移回窗口 client 对应位置
-            if (cp.X >= screen.Left && cp.X < screen.Right && cp.Y >= screen.Top && cp.Y < screen.Bottom)
-            {
-                var lx = cp.X - screen.Left;
-                var ly = cp.Y - screen.Top;
-                var cx = ox + lx * (imgW / srcW);
-                var cy = oy + ly * (imgH / srcH);
-                var tx = originX + (int)Math.Round(cx);
-                var ty = originY + (int)Math.Round(cy);
-                TraceWarp(tx, ty, "manual-out");
-                _log.Info($"jump: virtual ({cp.X},{cp.Y}) -> window client ({tx},{ty})");
-                return;
-            }
-
-            // 2) 光标在窗口 client area（且在图像区域内）-> 移到虚拟屏对应位置
-            var clx = cp.X - originX;
-            var cly = cp.Y - originY;
-            if (clx < 0 || cly < 0 || clx >= childW || cly >= childH)
-            {
-                _log.Info($"jump ignored: cursor ({cp.X},{cp.Y}) not in client area");
-                return;
-            }
-            if (clx < ox || cly < oy || clx >= ox + imgW || cly >= oy + imgH)
-            {
-                _log.Info("jump ignored: cursor in letterbox area");
-                return;
-            }
-            var vx = (int)Math.Round((clx - ox) * (srcW / imgW));
-            var vy = (int)Math.Round((cly - oy) * (srcH / imgH));
-            vx = Math.Clamp(vx, 0, srcW - 1);
-            vy = Math.Clamp(vy, 0, srcH - 1);
-            var vtx = screen.Left + vx;
-            var vty = screen.Top + vy;
-            TraceWarp(vtx, vty, "manual-in");
-            _log.Info($"jump: window client ({cp.X},{cp.Y}) -> virtual ({vtx},{vty})");
-        }
-        catch (Exception ex)
-        {
-            _log.Warn($"jump cursor failed: {ex.Message}");
-        }
-    }
-
     private void OnSourceInitialized(object? sender, EventArgs e)
     {
         try
@@ -873,19 +761,14 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
             var hwnd = new WindowInteropHelper(this).Handle;
             _source = HwndSource.FromHwnd(hwnd);
             _source?.AddHook(WndProc);
-            _trace.Start();
+            _boundary.Start();
             var devices = new[]
             {
-                new RawInputDevice { UsagePage = 0x01, Usage = 0x02, Flags = RidEvInputSink, Target = hwnd },
+                new RawInputDevice { UsagePage = 1, Usage = 2, Flags = RidEvInputSink, Target = hwnd },
+                new RawInputDevice { UsagePage = 1, Usage = 6, Flags = RidEvInputSink, Target = hwnd },
             };
-            if (RegisterRawInputDevices(devices, 1, (uint)Marshal.SizeOf<RawInputDevice>()))
-            {
-                _log.Info("raw input (mouse) registered for auto portal");
-            }
-            else
-            {
-                _log.Warn($"raw input registration failed: err={Marshal.GetLastWin32Error()}");
-            }
+            _rawRegistered = RegisterRawInputDevices(devices, (uint)devices.Length, (uint)Marshal.SizeOf<RawInputDevice>());
+            if (!_rawRegistered) _log.Warn($"raw input registration failed: err={Marshal.GetLastWin32Error()}");
         }
         catch (Exception ex)
         {
@@ -894,6 +777,12 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     }
     private IntPtr WndProc(IntPtr hwnd, int msg, IntPtr wParam, IntPtr lParam, ref bool handled)
     {
+        if (msg == 0x007E) // WM_DISPLAYCHANGE
+        {
+            ReleasePointer(true);
+            _boundary.SetBoundary();
+            if (_outputReady) Dispatcher.BeginInvoke(new Action(RefreshOutputBounds));
+        }
         if (msg == WmInput)
         {
             try { HandleRawInput(lParam); } catch { }
@@ -916,6 +805,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         const int WmExitSizeMove = 0x0232;
         if (msg == WmEnterSizeMove)
         {
+            ReleasePointer(true);
             _dragging = true;
             _dragSizeChanged = false;
             _dragStartMonitor = CurrentMonitorDevice();
@@ -968,6 +858,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     private async Task ApplyCustomResolutionAsync(int w, int h)
     {
         if (!_outputReady || _applyingResolution) return;
+        ReleasePointer(true);
         _applyingResolution = true;
         try
         {
@@ -986,7 +877,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
             }
 
             // 重插会触发系统重新布局显示器（窗口可能被系统挪动）→ 期间隐藏窗口，结束后原位显示
-            ResetPortal(true);
+            ReleasePointer(true);
             _hiddenForApply = true;
             Hide();
             string replugError = "";
@@ -1204,6 +1095,8 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
 
     private void OnSessionSwitch(object sender, Microsoft.Win32.SessionSwitchEventArgs e)
     {
+        if (e.Reason == Microsoft.Win32.SessionSwitchReason.SessionLock)
+            Dispatcher.BeginInvoke(new Action(() => ReleasePointer(true)));
         if (e.Reason != Microsoft.Win32.SessionSwitchReason.SessionUnlock &&
             e.Reason != Microsoft.Win32.SessionSwitchReason.ConsoleConnect)
         {
@@ -1223,7 +1116,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     private void RecoverAfterUnlock()
     {
         if (!_outputReady || _applyingResolution) return;
-        ResetPortal(true);
+        ReleasePointer(true);
         try
         {
             var output = VirtualOutput.Find(OutputCatalog.Enumerate());
@@ -1410,7 +1303,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         if (_suppressStateChange || _applyingResolution || !_settings.PixelPerfect) return;
         if (WindowState == WindowState.Minimized)
         {
-            ResetPortal(true);
+            ReleasePointer(true);
             return;
         }
         Dispatcher.BeginInvoke(new Action(async () =>
@@ -1441,12 +1334,12 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         if (!_exiting)
         {
             e.Cancel = true;
-            ResetPortal(true);
+            ReleasePointer(true);
             Hide();
             return;
         }
 
-        ResetPortal(true);
+        ReleasePointer(true);
         if (_rawInputBuf != 0)
         {
             try { Marshal.FreeHGlobal(_rawInputBuf); } catch { }
@@ -1456,8 +1349,9 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         SetThreadExecutionState(0x80000000);
         _screenProbeRunning = false;
         _cursorTimer.Stop();
-        _portalTimer?.Stop();
-        _trace.Dispose();
+        EndClip("closed");
+        _switchTimer.Stop();
+        _boundary.Dispose();
         _titleTimer.Stop();
         _cursor.Dispose();
         var closeHwnd = new WindowInteropHelper(this).Handle;
@@ -1524,7 +1418,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
     {
         try
         {
-            ResetPortal(true);
+            ReleasePointer(true);
             Hide();
             _log.Info("tray: hide to tray");
         }
@@ -1683,7 +1577,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
         }
     }
 
-    // ---------- Auto Portal：画面区 ↔ 虚拟屏 坐标映射与状态机 ----------
+    // ---------- 画面区 ↔ 虚拟屏坐标映射 ----------
     [StructLayout(LayoutKind.Sequential)]
     private struct PortalImageRect { public int Left, Top, Right, Bottom; }
 
@@ -1722,498 +1616,7 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
             && x >= vl && x < vr && y >= vt && y < vb;
     }
 
-    [DllImport("user32.dll")] private static extern nint WindowFromPoint(WinPoint pt);
-    [DllImport("user32.dll")] private static extern nint GetAncestor(nint hwnd, uint flags);
     [DllImport("user32.dll")] private static extern nint DefWindowProc(nint hwnd, uint msg, nint wParam, nint lParam);
-
-    private bool IsCursorOverOwnWindow(int x, int y)
-    {
-        try
-        {
-            var hwnd = new WindowInteropHelper(this).Handle;
-            if (hwnd == 0) return false;
-            var w = WindowFromPoint(new WinPoint { X = x, Y = y });
-            if (w == 0) return false;
-            return GetAncestor(w, 2) == hwnd; // GA_ROOT
-        }
-        catch { return false; }
-    }
-
-    private bool TryMapImagePointToVirtual(int sx, int sy, out int vx, out int vy)
-    {
-        vx = vy = 0;
-        if (!TryGetImageRect(out var rect) || !InsideRect(rect, sx, sy)) return false;
-        if (!Host.TryGetSourceSize(out var srcW, out var srcH) || srcW <= 0 || srcH <= 0) return false;
-        if (!TryGetVirtualBounds(out var vl, out var vt, out var vr, out var vb)) return false;
-        var imgW = rect.Right - rect.Left;
-        var imgH = rect.Bottom - rect.Top;
-        var x = vl + (long)(sx - rect.Left) * srcW / imgW;
-        var y = vt + (long)(sy - rect.Top) * srcH / imgH;
-        vx = (int)Math.Clamp(x, vl, vr - 1);
-        vy = (int)Math.Clamp(y, vt, vb - 1);
-        return true;
-    }
-
-    private bool TryMapVirtualPointToWindowScreen(PointI cp, out int tx, out int ty)
-    {
-        tx = ty = 0;
-        if (!TryGetVirtualBounds(out var vl, out var vt, out var vr, out var vb)) return false;
-        if (cp.X < vl || cp.X >= vr || cp.Y < vt || cp.Y >= vb) return false;
-        if (!TryGetImageRect(out var rect) || !Host.TryGetSourceSize(out var srcW, out var srcH) || srcW <= 0 || srcH <= 0) return false;
-        var imgW = rect.Right - rect.Left;
-        var imgH = rect.Bottom - rect.Top;
-        tx = rect.Left + (int)Math.Round((double)(cp.X - vl) * imgW / srcW);
-        ty = rect.Top + (int)Math.Round((double)(cp.Y - vt) * imgH / srcH);
-        tx = Math.Clamp(tx, rect.Left, Math.Max(rect.Left, rect.Right - 1));
-        ty = Math.Clamp(ty, rect.Top, Math.Max(rect.Top, rect.Bottom - 1));
-        return true;
-    }
-
-    private bool IsRawPushingBeyondDesktop(PointI cp, int dx, int dy)
-    {
-        try
-        {
-            var vx = GetSystemMetrics(76); var vy = GetSystemMetrics(77);
-            var vw = GetSystemMetrics(78); var vh = GetSystemMetrics(79);
-            if (vw <= 0 || vh <= 0) return false;
-            if (cp.X <= vx && dx < 0) return true;
-            if (cp.X >= vx + vw - 1 && dx > 0) return true;
-            if (cp.Y <= vy && dy < 0) return true;
-            if (cp.Y >= vy + vh - 1 && dy > 0) return true;
-            return false;
-        }
-        catch { return false; }
-    }
-
-    private bool IsRawInwardForGuard(int dx, int dy)
-    {
-        if ((_portalGuardEdge & PortalEdgeLeft) != 0 && dx <= 0) return false;
-        if ((_portalGuardEdge & PortalEdgeRight) != 0 && dx >= 0) return false;
-        if ((_portalGuardEdge & PortalEdgeTop) != 0 && dy <= 0) return false;
-        if ((_portalGuardEdge & PortalEdgeBottom) != 0 && dy >= 0) return false;
-        return true;
-    }
-
-    private void ClearPortalGuard(string reason)
-    {
-        if (!_portalGuard) return;
-        _portalGuard = false;
-        _portalGuardEdge = 0;
-        _log.Info($"portal: guard cleared ({reason})");
-    }
-
-    private void ResetPortal(bool warpToWindow)
-    {
-        _pendingWarp = null;
-        try
-        {
-            if (warpToWindow && _portalInside && GetCursorPos(out var cp))
-            {
-                if (TryMapVirtualPointToWindowScreen(cp, out var tx, out var ty)) TraceWarp(tx, ty, "reset");
-                else if (_portalEntryX != 0 || _portalEntryY != 0) TraceWarp(_portalEntryX, _portalEntryY, "reset-entry");
-            }
-        }
-        catch { }
-        _portalInside = false;
-        _portalGuard = false;
-        _portalGuardEdge = 0;
-        _rawDx = 0; _rawDy = 0;
-        CancelPortalCandidate();
-        UpdateCursorFast(true);
-    }
-
-    [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int vKey);
-
-    private static bool IsAnyMouseButtonDown()
-    {
-        return (GetAsyncKeyState(0x01) & 0x8000) != 0
-            || (GetAsyncKeyState(0x02) & 0x8000) != 0
-            || (GetAsyncKeyState(0x04) & 0x8000) != 0
-            || (GetAsyncKeyState(0x05) & 0x8000) != 0
-            || (GetAsyncKeyState(0x06) & 0x8000) != 0;
-    }
-
-    private static int DepthInImage(PortalImageRect r, int x, int y)
-    {
-        if (x < r.Left || x >= r.Right || y < r.Top || y >= r.Bottom) return 0;
-        return Math.Min(Math.Min(x - r.Left, r.Right - 1 - x), Math.Min(y - r.Top, r.Bottom - 1 - y));
-    }
-
-    private static int EdgePushBits(int x, int y, int vl, int vt, int vr, int vb, int dx, int dy)
-    {
-        var bits = 0;
-        if (x <= vl && dx < 0) bits |= PortalEdgeLeft;
-        if (x >= vr - 1 && dx > 0) bits |= PortalEdgeRight;
-        if (y <= vt && dy < 0) bits |= PortalEdgeTop;
-        if (y >= vb - 1 && dy > 0) bits |= PortalEdgeBottom;
-        return bits;
-    }
-
-    private void CancelPortalCandidate()
-    {
-        _portalCandKind = PortalIntent.None;
-        _portalCandStartMs = 0;
-        _portalCandRawDx = _portalCandRawDy = 0;
-        _pushRepeated = false;
-    }
-
-    // 只比较方向，不把设备计数当作桌面像素。正值向外，负值向内。
-    private static int Outward(int edge, int dx, int dy) => edge switch
-    {
-        PortalEdgeLeft => -dx, PortalEdgeRight => dx,
-        PortalEdgeTop => -dy, PortalEdgeBottom => dy,
-        _ => 0
-    };
-
-    private static int SingleEdge(int bits, int dx, int dy)
-    {
-        var horizontal = bits & (PortalEdgeLeft | PortalEdgeRight);
-        var vertical = bits & (PortalEdgeTop | PortalEdgeBottom);
-        if (horizontal == 0) return vertical;
-        if (vertical == 0) return horizontal;
-        return Outward(horizontal, dx, dy) >= Outward(vertical, dx, dy) ? horizontal : vertical;
-    }
-
-    private void BeginExit(PortalIntent intent, long now, int edges, int x, int y, int dx, int dy)
-    {
-        CancelPortalCandidate();
-        _portalCandKind = intent;
-        _portalCandStartMs = now;
-        _exitEdge = SingleEdge(edges, dx, dy);
-        _exitX = x; _exitY = y;
-        _portalCandRawDx = dx; _portalCandRawDy = dy;
-    }
-
-    // 异常跳变只同步状态，不根据一条不可信的长线再次传送。
-    private void RejectCross(int x, int y)
-    {
-        _portalRejected++;
-        _portalLastLog = $"reject cross edge={_exitEdge} from=({_portalLastInsideX},{_portalLastInsideY}) cur=({x},{y}) raw=({_portalCandRawDx},{_portalCandRawDy})";
-        _log.Warn($"portal: {_portalLastLog}");
-        ResetPortal(false);
-    }
-
-    private void PortalTick()
-    {
-        _trace.Pump(_autoPortalEnabled && _outputReady && IsVisible && WindowState == WindowState.Normal && !_exiting);
-        var dx = _rawDx; var dy = _rawDy;
-        _rawDx = 0; _rawDy = 0;
-        if (!_autoPortalEnabled || !_outputReady || !IsVisible || WindowState != WindowState.Normal || _applyingResolution || _dragging || _exiting)
-        {
-            if (_portalInside || _pendingWarp != null) ResetPortal(_pendingWarp == null);
-            _portalGuard = false;
-            _portalGuardEdge = 0;
-            CancelPortalCandidate();
-            return;
-        }
-        if (!GetCursorPos(out var cp)) return;
-        _trace.Sample("tick", cp.X, cp.Y, dx, dy);
-        if (_pendingWarp != null)
-        {
-            CheckLanding(cp);
-            return;
-        }
-        if (!TryGetImageRect(out var rect) || !TryGetVirtualBounds(out var vl, out var vt, out var vr, out var vb)) return;
-        var inVirtual = cp.X >= vl && cp.X < vr && cp.Y >= vt && cp.Y < vb;
-        var inImage = InsideRect(rect, cp.X, cp.Y);
-        var buttons = IsAnyMouseButtonDown();
-        var now = Environment.TickCount64;
-
-        if (_portalInside)
-        {
-            // 拖拽中：保持原生拖拽，不退出/不重定位；取消出入候选
-            if (buttons)
-            {
-                CancelPortalCandidate();
-                if (inVirtual) { _portalLastInsideX = cp.X; _portalLastInsideY = cp.Y; }
-                return;
-            }
-            if (inImage)
-            {
-                // 状态不一致：portal 认为在虚拟屏，光标却已在窗口画面区（例如拖拽穿过窗口后松手）。直接复位，不移动光标。
-                CancelPortalCandidate();
-                _portalLastLog = $"stale inside reset (cursor in window image ({cp.X},{cp.Y}))";
-                _log.Warn($"portal: {_portalLastLog}");
-                _portalInside = false;
-                _portalGuard = false;
-                _portalGuardEdge = 0;
-                UpdateCursorFast(true);
-                return;
-            }
-
-            // 真正越界：首次采样就冻结交点。等待期间的移动不能改写退出边。
-            if (!inVirtual)
-            {
-                if (_portalCandKind != PortalIntent.Cross)
-                {
-                    if (!TryGetPathExit(_portalLastInsideX, _portalLastInsideY, cp.X, cp.Y,
-                        out var edges, out var x, out var y)) { ResetPortal(false); return; }
-                    BeginExit(PortalIntent.Cross, now, edges, x, y, dx, dy);
-                    if (Outward(_exitEdge, dx, dy) < 0) RejectCross(cp.X, cp.Y);
-                    return;
-                }
-                _portalCandRawDx += dx; _portalCandRawDy += dy;
-                if (now - _portalCandStartMs < CrossMs) return;
-                // 无相对输入时保留真实跨屏行为（如绝对指针或拖拽松手）。
-                if (Outward(_exitEdge, _portalCandRawDx, _portalCandRawDy) < 0)
-                {
-                    RejectCross(cp.X, cp.Y);
-                    return;
-                }
-                WarpPortalExit(_exitX, _exitY, _exitEdge, false, cp.X, cp.Y, _portalCandRawDx, _portalCandRawDy);
-                if (!_portalInside) CancelPortalCandidate();
-                return;
-            }
-
-            _portalLastInsideX = cp.X; _portalLastInsideY = cp.Y;
-            if (_portalCandKind == PortalIntent.Cross) { CancelPortalCandidate(); return; }
-            var pushes = EdgePushBits(cp.X, cp.Y, vl, vt, vr, vb, dx, dy);
-            if (_portalCandKind != PortalIntent.Push)
-            {
-                if (pushes != 0) BeginExit(PortalIntent.Push, now, pushes, cp.X, cp.Y, dx, dy);
-                return;
-            }
-            // 贴边的第一拍可能只是抵达边界；必须再有一拍沿同一条边向外推。
-            var atEdge = _exitEdge switch
-            {
-                PortalEdgeLeft => cp.X == vl, PortalEdgeRight => cp.X == vr - 1,
-                PortalEdgeTop => cp.Y == vt, _ => cp.Y == vb - 1
-            };
-            if (!atEdge || Outward(_exitEdge, dx, dy) < 0) { CancelPortalCandidate(); return; }
-            _portalCandRawDx += dx; _portalCandRawDy += dy;
-            _pushRepeated |= (pushes & _exitEdge) != 0;
-            if (now - _portalCandStartMs < PushMs) return;
-            if (_pushRepeated)
-                WarpPortalExit(_exitX, _exitY, _exitEdge, true, cp.X, cp.Y, _portalCandRawDx, _portalCandRawDy);
-            CancelPortalCandidate();
-            return;
-        }
-
-        // ---------------- Outside ----------------
-        if (inVirtual)
-        {
-            CancelPortalCandidate();
-            // 直接进入（从相邻物理屏移进虚拟屏）：接管，之后离开会回窗口边缘
-            _trace.Sample("adopt", cp.X, cp.Y, dx, dy);
-            _portalInside = true;
-            _portalGuard = false;
-            _portalGuardEdge = 0;
-            _portalEntryX = cp.X; _portalEntryY = cp.Y;
-            _portalLastInsideX = cp.X; _portalLastInsideY = cp.Y;
-            Interlocked.Increment(ref _portalAdopts);
-            _portalLastLog = $"adopt virtual ({cp.X},{cp.Y})";
-            _log.Info($"portal: {_portalLastLog}");
-            UpdateCursorFast(true);
-            return;
-        }
-        if (!inImage)
-        {
-            CancelPortalCandidate();
-            if (_portalGuard) ClearPortalGuard("cursor left image");
-            return;
-        }
-        if (buttons)
-        {
-            CancelPortalCandidate();
-            return;
-        }
-        if (_portalGuard)
-        {
-            if (!IsRawInwardForGuard(dx, dy)) return;
-            ClearPortalGuard("inward movement");
-        }
-        if (!IsCursorOverOwnWindow(cp.X, cp.Y) || IsRawPushingBeyondDesktop(cp, dx, dy))
-        {
-            CancelPortalCandidate();
-            return;
-        }
-
-        // 光标已在画面区内：先累计进入候选；30ms 后还在画面里、且真的往里进了 ≥10px 才进入
-        if (_portalCandKind != PortalIntent.Enter)
-        {
-            _portalCandKind = PortalIntent.Enter;
-            _portalCandStartMs = now;
-            _portalCandRawDx = dx;
-            _portalCandRawDy = dy;
-            return;
-        }
-        _portalCandRawDx += dx;
-        _portalCandRawDy += dy;
-        if (now - _portalCandStartMs < EntryMs) return;
-        var confirmPx = Math.Min(PortalEntryConfirmPx, Math.Min((rect.Right - rect.Left) / 4, (rect.Bottom - rect.Top) / 4));
-        if (DepthInImage(rect, cp.X, cp.Y) < confirmPx)
-        {
-            // 只是在边界蹭/又退回去了：取消，等下一次真正往里走
-            CancelPortalCandidate();
-            return;
-        }
-        if (!TryMapImagePointToVirtual(cp.X, cp.Y, out var vx, out var vy)) { CancelPortalCandidate(); return; }
-        var inset = Math.Min(PortalEntryInsetV, Math.Min((vr - vl) / 4, (vb - vt) / 4));
-        vx = Math.Clamp(vx, vl + inset, Math.Max(vl + inset, vr - 1 - inset));
-        vy = Math.Clamp(vy, vt + inset, Math.Max(vt + inset, vb - 1 - inset));
-        TraceWarp(vx, vy, "enter", (actual, tolerance) => ConfirmEntry(cp, vx, vy, actual, tolerance));
-    }
-
-    private bool ConfirmEntry(PointI cp, int vx, int vy, PointI actual, int tolerance)
-    {
-        if (!IsPointInVirtual(actual.X, actual.Y) || Math.Abs(actual.X - vx) > tolerance || Math.Abs(actual.Y - vy) > tolerance) return false;
-        CancelPortalCandidate();
-        _portalInside = true;
-        _portalGuard = false;
-        _portalGuardEdge = 0;
-        _portalEntryX = cp.X; _portalEntryY = cp.Y;
-        _portalLastInsideX = actual.X; _portalLastInsideY = actual.Y;
-        Interlocked.Increment(ref _portalEntries);
-        _portalLastLog = $"enter ({cp.X},{cp.Y}) -> virtual ({actual.X},{actual.Y})";
-        _log.Info($"portal: {_portalLastLog}");
-        UpdateCursorFast(true);
-        return true;
-    }
-    /// <summary>发送一次退出请求；确认落位后才提交 Outside。</summary>
-    private void WarpPortalExit(int vx, int vy, int edges, bool edgePush, int curX, int curY, int rawDx, int rawDy)
-    {
-        if (!TryGetVirtualBounds(out var vl, out var vt, out var vr, out var vb)) return;
-        if (!TryGetImageRect(out var rect) || !Host.TryGetSourceSize(out var srcW, out var srcH) || srcW <= 0 || srcH <= 0) return;
-        var imgW = rect.Right - rect.Left;
-        var imgH = rect.Bottom - rect.Top;
-        int tx, ty;
-        // 退出落点放在画面区外一段距离，回来需要真正往画面内移动，避免贴边 1px 来回跳
-        if ((edges & PortalEdgeLeft) != 0) tx = rect.Left - 1 - PortalExitMarginPx;
-        else if ((edges & PortalEdgeRight) != 0) tx = rect.Right + PortalExitMarginPx;
-        else
-        {
-            var cx = Math.Clamp(vx, vl, vr - 1);
-            tx = rect.Left + (int)Math.Round((double)(cx - vl) * imgW / srcW);
-            tx = Math.Clamp(tx, rect.Left, Math.Max(rect.Left, rect.Right - 1));
-        }
-        if ((edges & PortalEdgeTop) != 0) ty = rect.Top - 1 - PortalExitMarginPx;
-        else if ((edges & PortalEdgeBottom) != 0) ty = rect.Bottom + PortalExitMarginPx;
-        else
-        {
-            var cy = Math.Clamp(vy, vt, vb - 1);
-            ty = rect.Top + (int)Math.Round((double)(cy - vt) * imgH / srcH);
-            ty = Math.Clamp(ty, rect.Top, Math.Max(rect.Top, rect.Bottom - 1));
-        }
-        // 先处理桌面空洞和贴边窗口。正常跨到另一块实体屏时保留原目标。
-        if (MonitorFromPoint(new WinPoint { X = tx, Y = ty }, 0) == 0 || IsPointInVirtual(tx, ty))
-        {
-            var anchor = new WinPoint
-            {
-                X = Math.Clamp(tx, rect.Left, rect.Right - 1),
-                Y = Math.Clamp(ty, rect.Top, rect.Bottom - 1)
-            };
-            var monitor = MonitorFromPoint(anchor, 2); // MONITOR_DEFAULTTONEAREST
-            var info = new MonitorInfoEx { CbSize = Marshal.SizeOf<MonitorInfoEx>(), Device = "" };
-            if (!GetMonitorInfo(monitor, ref info)) return;
-            tx = Math.Clamp(tx, info.Monitor.Left, info.Monitor.Right - 1);
-            ty = Math.Clamp(ty, info.Monitor.Top, info.Monitor.Bottom - 1);
-            if (IsPointInVirtual(tx, ty)) return;
-        }
-        TraceWarp(tx, ty, edgePush ? "push" : "cross", (actual, tolerance) =>
-            ConfirmExit(actual, tolerance, rect, tx, ty, vx, vy, edges, edgePush, curX, curY, rawDx, rawDy));
-    }
-
-    private bool ConfirmExit(PointI actual, int tolerance, PortalImageRect rect, int tx, int ty, int vx, int vy, int edges,
-        bool edgePush, int curX, int curY, int rawDx, int rawDy)
-    {
-        if (IsPointInVirtual(actual.X, actual.Y)) return false;
-        // 初次发送、复核和纠正使用同一个可达目标；贴边不能豁免另一轴。
-        if (Math.Abs(actual.X - tx) > tolerance || Math.Abs(actual.Y - ty) > tolerance) return false;
-        CancelPortalCandidate();
-        _portalInside = false;
-        _portalGuard = false;
-        _portalGuardEdge = 0;
-        var guard = false;
-        if (InsideRect(rect, actual.X, actual.Y))
-        {
-            // 窗口贴着屏幕边，落点被夹回画面区内：进入方向保护
-            _portalGuard = true;
-            _portalGuardEdge = edges;
-            Interlocked.Increment(ref _portalGuardCount);
-            guard = true;
-        }
-        if (edgePush) Interlocked.Increment(ref _portalEdgeExits);
-        Interlocked.Increment(ref _portalExits);
-        var kind = edgePush ? "edge-push" : "out";
-        _portalLastLog = $"exit {kind} virtual ({vx},{vy}) -> window ({actual.X},{actual.Y}) target=({tx},{ty}) guard={(guard ? edges : 0)} lastInside=({_portalLastInsideX},{_portalLastInsideY}) cur=({curX},{curY}) raw=({rawDx},{rawDy})";
-        _log.Info($"portal: {_portalLastLog}");
-        UpdateCursorFast(true);
-        return true;
-    }
-
-    /// <summary>
-    /// 虚拟屏内一点 (x0,y0) 移到 (x1,y1) 时，求路径最先穿出的虚拟屏边以及穿出点（虚拟屏坐标）。
-    /// 起点已在虚拟屏外时退化为按越界距离最大的轴判断（除非 X/Y 越界距离相同，才判为角）。
-    /// </summary>
-    private bool TryGetPathExit(int x0, int y0, int x1, int y1, out int edges, out int ex, out int ey)
-    {
-        edges = 0;
-        ex = x1;
-        ey = y1;
-        if (!TryGetVirtualBounds(out var vl, out var vt, out var vr, out var vb)) return false;
-        var startInside = x0 >= vl && x0 < vr && y0 >= vt && y0 < vb;
-        if (!startInside)
-        {
-            var overL = Math.Max(0, vl - x1);
-            var overR = Math.Max(0, x1 - (vr - 1));
-            var overT = Math.Max(0, vt - y1);
-            var overB = Math.Max(0, y1 - (vb - 1));
-            var maxX = Math.Max(overL, overR);
-            var maxY = Math.Max(overT, overB);
-            if (maxX == 0 && maxY == 0) return false;
-            if (maxX >= maxY) edges |= overL >= overR ? PortalEdgeLeft : PortalEdgeRight;
-            if (maxY >= maxX) edges |= overT >= overB ? PortalEdgeTop : PortalEdgeBottom;
-            ex = Math.Clamp(x1, vl, Math.Max(vl, vr - 1));
-            ey = Math.Clamp(y1, vt, Math.Max(vt, vb - 1));
-            return edges != 0;
-        }
-        if (x1 >= vl && x1 < vr && y1 >= vt && y1 < vb) return false;
-        var dx = x1 - x0;
-        var dy = y1 - y0;
-        var bestT = double.MaxValue;
-        var bestEdges = 0;
-        var bestX = 0;
-        var bestY = 0;
-        void Consider(double t, int edgeBit, double cx, double cy)
-        {
-            if (t < -1e-6 || t > 1 + 1e-6) return;
-            if ((edgeBit & (PortalEdgeLeft | PortalEdgeRight)) != 0)
-            {
-                if (cy < vt - 1e-6 || cy > vb + 1e-6) return;
-            }
-            else
-            {
-                if (cx < vl - 1e-6 || cx > vr + 1e-6) return;
-            }
-            if (t < bestT - 1e-9)
-            {
-                bestT = t;
-                bestEdges = edgeBit;
-                bestX = (int)Math.Round(cx);
-                bestY = (int)Math.Round(cy);
-            }
-            else if (Math.Abs(t - bestT) <= 1e-6)
-            {
-                bestEdges |= edgeBit;
-            }
-        }
-        if (dx < 0) { var t = (vl - x0) / (double)dx; Consider(t, PortalEdgeLeft, vl, y0 + t * dy); }
-        if (dx > 0) { var t = (vr - x0) / (double)dx; Consider(t, PortalEdgeRight, vr, y0 + t * dy); }
-        if (dy < 0) { var t = (vt - y0) / (double)dy; Consider(t, PortalEdgeTop, x0 + t * dx, vt); }
-        if (dy > 0) { var t = (vb - y0) / (double)dy; Consider(t, PortalEdgeBottom, x0 + t * dx, vb); }
-        if (bestEdges == 0)
-        {
-            if (x1 < vl) bestEdges |= PortalEdgeLeft; else if (x1 >= vr) bestEdges |= PortalEdgeRight;
-            if (y1 < vt) bestEdges |= PortalEdgeTop; else if (y1 >= vb) bestEdges |= PortalEdgeBottom;
-            bestX = Math.Clamp(x1, vl, Math.Max(vl, vr - 1));
-            bestY = Math.Clamp(y1, vt, Math.Max(vt, vb - 1));
-            if (bestEdges == 0) return false;
-        }
-        edges = bestEdges;
-        ex = Math.Clamp(bestX, vl, Math.Max(vl, vr - 1));
-        ey = Math.Clamp(bestY, vt, Math.Max(vt, vb - 1));
-        return true;
-    }
 
     private void HandleRawInput(nint lParam)
     {
@@ -2223,43 +1626,21 @@ public partial class MainWindow : global::Wpf.Ui.Controls.FluentWindow
             if (_rawInputBuf == 0) _rawInputBuf = Marshal.AllocHGlobal(RawInputBufferSize);
             uint size = RawInputBufferSize;
             var got = GetRawInputData(lParam, RidInput, _rawInputBuf, ref size, headerSize);
-            if (got == uint.MaxValue || got < headerSize + Marshal.SizeOf<RawMouse>()) return;
-            var hdr = Marshal.PtrToStructure<RawInputHeader>(_rawInputBuf);
-            if (hdr.Type != RiTypeMouse) return;
-            var rm = Marshal.PtrToStructure<RawMouse>(nint.Add(_rawInputBuf, Marshal.SizeOf<RawInputHeader>()));
-            ProcessRawMouse(rm);
+            if (got == uint.MaxValue || got < headerSize) return;
+            var type = Marshal.ReadInt32(_rawInputBuf);
+            if (type == 0) UpdateCursorFast();
+            if (type != 1 || got < headerSize + 16 || !CanSwitch) return;
+            // RAWKEYBOARD: non-Ctrl input only cancels the gesture. Never log keystrokes.
+            var flags = Marshal.ReadInt16(_rawInputBuf, (int)headerSize + 2);
+            var key = Marshal.ReadInt16(_rawInputBuf, (int)headerSize + 6);
+            var ctrl = key is 0x11 or 0xA2 or 0xA3;
+            var side = ctrl ? ((flags & 2) != 0 || key == 0xA3 ? 2 : 1) : 0;
+            if (_gesture.Feed(side, (flags & 1) == 0, GetMessageTime(), ctrl && OtherModifierDown()))
+                ToggleCapture();
         }
-        catch { }
+        catch (Exception ex) { _log.Warn($"cursor input: {ex.Message}"); }
     }
 
-    /// <summary>Raw Input：只累计相对位移（给贴边继续推/保护方向用）并刷新光标 overlay；状态切换全部由 PortalTick 做。</summary>
-    private void ProcessRawMouse(RawMouse rm)
-    {
-        if (rm.ExtraInformation == PortalInput.Tag) return;
-        var dx = rm.LastX;
-        var dy = rm.LastY;
-        if (_trace.Active && GetCursorPos(out var position))
-        {
-            var absolute = (rm.Flags & RiMouseMoveAbsolute) != 0;
-            _trace.Sample(absolute ? "abs" : "raw", position.X, position.Y, dx, dy);
-            _pendingWarp?.Window.Observe(position.X, position.Y, dx, dy, absolute);
-        }
-        if ((rm.Flags & RiMouseMoveAbsolute) != 0)
-        {
-            if (!_rawAbsLogged)
-            {
-                _rawAbsLogged = true;
-                _log.Warn("portal: raw mouse reports absolute coordinates; edge-push detection disabled for that device");
-            }
-            dx = 0; dy = 0;
-        }
-        if (dx != 0 || dy != 0)
-        {
-            _rawDx += dx;
-            _rawDy += dy;
-        }
-        UpdateCursorFast();
-    }
     private void UpdateCursor() => UpdateCursorCore(false, false);
 
     /// <summary>

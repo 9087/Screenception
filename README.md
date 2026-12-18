@@ -19,11 +19,8 @@ Screenception window.
 - **High-DPI and multi-monitor friendly** — the window and its title bar scale correctly
   when moved between monitors with different Windows scaling; the virtual display refresh
   rate follows the monitor the window is on.
-- **Auto Portal** — move the cursor into the window's video area and it automatically takes
-  control of the virtual screen at the matching position; move it past the virtual screen
-  edge and it comes back to the window. No modifier keys, no clicking "through" the window:
-  clicks, double-clicks, right-clicks, middle-clicks, wheel, drag and autoscroll all work
-  natively on the virtual screen.
+- **Mouse Capture** — double-tap Ctrl to switch to the virtual display. Double-tap
+  again to return to the matching point in the viewer. No automatic jumps at screen edges.
 - **Tray-first workflow** — closing the window hides it to the tray; the tray icon shows /
   hides / restores it, and the same menu is available by right-clicking the title bar.
 - **Handy window gestures** — `Esc` hides to tray; right-click the title bar for the menu.
@@ -123,7 +120,8 @@ Fit Resolution to Window ▸
     ×0.5 / ×1 / ×2 / ×4 / ×8
 ────────────────
 Always on Top
-Auto Portal
+Mouse Capture (Double Ctrl)
+Lock Cursor to Virtual Display
 ────────────────
 Display Settings
 Help ▸
@@ -135,45 +133,26 @@ Exit
 ```
 
 - **Always on Top** pins the window above other windows.
-- **Auto Portal** — enables the automatic cursor portal (default on; details in the item's
-  tooltip); saved between runs. Turn it off to get plain window behaviour (the cursor stays
-  in the window and clicks in the video area do nothing).
+- **Mouse Capture (Double Ctrl)** enables manual switching and monitor isolation.
+  Turn it off for normal Windows cursor movement. The previous Auto Portal setting is retained.
+- **Lock Cursor to Virtual Display** (on by default, saved between runs) confines the
+  pointer after entry. Uncheck it to allow moving out across a shared monitor edge
+  without disabling double Ctrl or the barrier against direct entry.
 - **Display Settings** — opens Windows' display settings (where the virtual monitor can be
   positioned, made primary, scaled, etc.).
 
-### Auto Portal: the window as a doorway to the virtual screen
+### Mouse Capture: double-tap Ctrl
 
-With **Auto Portal** enabled (default on):
-
-- **Enter**: move the physical cursor into the video area of the window. It is immediately
-  moved to the matching position on the virtual screen, so from then on the mouse controls
-  the virtual desktop directly — clicking, double-clicking, right-clicking, middle-clicking,
-  wheel, dragging and autoscroll are all native; the cursor is still drawn inside the window
-  so it looks like you are simply using the window.
-- This also applies when the pointer reaches the virtual screen **directly** from an adjacent
-  physical monitor (without going through the window picture): while it is on the virtual
-  screen it is treated as inside, and when it leaves the virtual screen it is brought back to
-  the matching window edge.
-- **Leave**: move the cursor to an edge of the virtual screen. It is moved back to the
-  matching window edge, just outside the video area, so it looks like the cursor left the
-  window onto the desktop. This works even when the virtual screen has no physical monitor
-  next to that edge: the app reads the raw mouse movement and treats continued movement
-  against the edge as "leave".
-- Moving back into the video area enters again. If the window itself touches the edge of
-  the desktop, the exit point can be clamped back inside the picture; in that case move
-  the cursor inward (away from that edge) to enter again, or move it to the title bar and
-  leave from there.
-- Only the **picture area** is the portal; black letterbox bars are not. Entering through
-  a bar does nothing until the cursor reaches the picture.
-- While a mouse button is held (dragging a window, a menu, a selection) the portal does not
-  jump in or out; it re-evaluates when the button is released.
-- Moving or resizing the Screenception window from its title bar / borders still works as a
-  normal window; the portal only reacts inside the picture area.
-- The title bar right-click menu and the tray menu are always available; use them to
-  disable Auto Portal or exit.
-- Keyboard focus follows normal Windows rules: clicking the virtual screen activates the
-  window you clicked on the virtual desktop, so typing goes there; clicking the title bar
-  activates Screenception.
+- Double-tap Ctrl over the viewer picture or on the virtual display to switch at the
+  matching position. This also works while dragging. The shortcut does nothing on the
+  title bar, black bars or elsewhere on the desktop.
+- A mouse hook blocks direct entry from adjacent displays. With locking enabled,
+  capture is skipped if another application already confines the pointer.
+- You can keep a mouse button held while switching. The application being dragged controls
+  the drop. Ctrl is not suppressed, so some applications may change drag behavior.
+- Hiding or minimizing the viewer releases capture. Hold **Ctrl+Alt+F12** while locked
+  for emergency release. Re-enable Mouse Capture in the tray menu to resume.
+- Keyboard focus follows Windows rules. Click an application on the virtual display to type there.
 
 ### Diagnostics
 

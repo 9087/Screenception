@@ -12,8 +12,9 @@ public sealed class AppSettings
     public bool WindowRectInPixels { get; set; } = false;
     public bool AlwaysOnTop { get; set; } = true;
     public bool PixelPerfect { get; set; } = true;
-    /// <summary>自动传送：光标进入窗口画面区即跳到虚拟屏，从虚拟屏边缘移出即回到窗口。</summary>
+    /// <summary>双击 Ctrl 手动捕获。保留旧配置键以兼容已有设置。</summary>
     public bool AutoPortal { get; set; } = true;
+    public bool LockCursorToVirtualDisplay { get; set; } = true;
 
     private static string PathFile => System.IO.Path.Combine(
         Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Screenception", "settings.json");
@@ -42,6 +43,4 @@ public sealed class AppSettings
         catch { }
     }
 }
-
-
 
