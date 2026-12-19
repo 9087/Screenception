@@ -1,4 +1,4 @@
-﻿using System.IO;
+using System.IO;
 using System.Runtime.InteropServices;
 using System.Windows.Interop;
 using Screenception.Core;
@@ -679,6 +679,8 @@ public sealed class RenderHost : HwndHost
 
     private const uint WmPaint = 0x000F;
     private const uint WmEraseBkgnd = 0x0014;
+    private const uint WmNcHitTest = 0x0084;
+    private const nint HtTransparent = -1; // 鼠标命中穿透到父窗口：WindowChrome 才能在画面区边缘处理四边/四角缩放
 
     private void EnsureOverlayClass()
     {
@@ -702,6 +704,7 @@ public sealed class RenderHost : HwndHost
 
     private static nint OverlayWndProc(nint hwnd, uint msg, nint wparam, nint lparam)
     {
+        if (msg == WmNcHitTest) return HtTransparent;
         if (msg == WmEraseBkgnd) return 1;
         if (msg == WmPaint)
         {
@@ -732,6 +735,9 @@ public sealed class RenderHost : HwndHost
 
     private static nint RenderChildWndProc(nint hwnd, uint msg, nint wparam, nint lparam)
     {
+        // 恢复原来系统 "static" 子窗口的鼠标穿透行为；否则子窗口返回 HTCLIENT，
+        // 覆盖区域（左/右/下边框）的 WM_NCHITTEST 到不了主窗口，WindowChrome 无法缩放。
+        if (msg == WmNcHitTest) return HtTransparent;
         // 不给 GDI 机会刷背景（系统 "static" 默认是浅色）；画面完全由 D3D swapchain 提供。
         if (msg == WmEraseBkgnd) return 1;
         if (msg == WmPaint)
@@ -810,7 +816,6 @@ public sealed class RenderHost : HwndHost
         if (!_placeholderActive) ShowWindow(_placeholderOverlayHwnd, 0); // 防竞态：已清除则立刻隐藏
     }
 }
-
 
 
 
