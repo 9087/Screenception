@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using Screenception.Core;
 
 namespace Screenception.Desktop;
 
@@ -12,6 +13,9 @@ public partial class MainWindow
     public bool CursorLockEnabled => _settings.LockCursorToVirtualDisplay;
     private bool CanSwitch => MouseCaptureEnabled && _rawRegistered && _outputReady && IsVisible &&
         WindowState != System.Windows.WindowState.Minimized && !_applyingResolution && !_dragging && !_exiting;
+    // 边界保护：只要 Mouse Capture 开着、虚拟屏就绪且没有处于捕获中，就阻止光标进入虚拟屏。
+    // 不要求窗口可见/非最小化：关闭到托盘、最小化时虚拟屏不可见，更不能让光标跑进去。
+    private bool BoundaryWanted => MouseCaptureEnabled && _outputReady && !_applyingResolution && !_exiting && !_returnPoint.HasValue;
 
     [DllImport("user32.dll")] private static extern uint GetMessageTime();
     [DllImport("user32.dll")] private static extern short GetAsyncKeyState(int key);
@@ -120,11 +124,63 @@ public partial class MainWindow
 
     private void ArmBoundary()
     {
-        // Never immobilize a pointer already on the virtual screen (e.g. after unlock).
-        if (CanSwitch && !_returnPoint.HasValue && TryGetVirtualBounds(out var l, out var t, out var r, out var b)
-            && GetCursorPos(out var p) && !IsPointInVirtual(p.X, p.Y))
-            _boundary.SetBoundary(l, t, r, b);
-        else _boundary.SetBoundary();
+        if (!BoundaryWanted || !TryGetVirtualBounds(out var l, out var t, out var r, out var b))
+        {
+            _boundary.SetBoundary();
+            return;
+        }
+        // 未捕获时若光标意外在虚拟屏内：先强行挪回物理屏；边界是单向的，就算没挪成功也允许移出、不允许再进。
+        if (GetCursorPos(out var p) && IsPointInVirtual(p.X, p.Y)) EjectCursorFromVirtual("arm-boundary");
+        _boundary.SetBoundary(l, t, r, b);
+    }
+
+    private bool EjectCursorFromVirtual(string reason)
+    {
+        if (!GetCursorPos(out var p) || !TryGetVirtualBounds(out _, out _, out _, out _))
+            return false;
+        if (!IsPointInVirtual(p.X, p.Y)) return false;
+        PointI? dest = _returnPoint is { } rp && !IsPointInVirtual(rp.X, rp.Y) ? rp : FindNearestPhysicalPoint(p);
+        if (dest is not { } d) return false;
+        var ok = SetCursorPos(d.X, d.Y);
+        if (ok)
+        {
+            _boundary.ResetTracking();
+            UpdateCursorFast(true);
+        }
+        _log.Info($"capture: eject virtual ({p.X},{p.Y}) -> ({d.X},{d.Y}) reason={reason} ok={ok}");
+        return ok;
+    }
+
+    // 虚拟屏内当前点最近的物理显示器像素：把误入虚拟屏的光标挪到用户看得见的地方。
+    private PointI? FindNearestPhysicalPoint(PointI p)
+    {
+        try
+        {
+            PointI? best = null;
+            long bestDist = long.MaxValue;
+            foreach (var o in OutputCatalog.Enumerate())
+            {
+                if (string.Equals(o.ShortName, _output.ShortName, StringComparison.OrdinalIgnoreCase)) continue;
+                var b = o.DesktopBounds;
+                if (b.Right <= b.Left || b.Bottom <= b.Top) continue;
+                var x = Math.Clamp(p.X, b.Left, b.Right - 1);
+                var y = Math.Clamp(p.Y, b.Top, b.Bottom - 1);
+                if (IsPointInVirtual(x, y)) continue; // 物理屏与虚拟屏重叠的异常布局
+                long dx = x - p.X, dy = y - p.Y;
+                var dist = dx * dx + dy * dy;
+                if (dist < bestDist) { bestDist = dist; best = new PointI { X = x, Y = y }; }
+            }
+            if (best is not null) return best;
+            var sw = GetSystemMetrics(0);
+            var sh = GetSystemMetrics(1);
+            if (sw > 0 && sh > 0)
+            {
+                var fb = new PointI { X = sw / 2, Y = sh / 2 };
+                if (!IsPointInVirtual(fb.X, fb.Y)) return fb;
+            }
+            return null;
+        }
+        catch { return null; }
     }
 
     // Only maintain safety leases here. Mouse movement cannot trigger a transfer.
@@ -133,8 +189,13 @@ public partial class MainWindow
         if (!CanSwitch)
         {
             _gesture.Reset();
-            _boundary.SetBoundary();
             if (_returnPoint.HasValue) ReleasePointer(!_emergencyOff);
+            if (BoundaryWanted)
+            {
+                if (GetCursorPos(out var p) && IsPointInVirtual(p.X, p.Y)) EjectCursorFromVirtual("watchdog");
+                ArmBoundary();
+            }
+            else _boundary.SetBoundary();
             return;
         }
         if (!_returnPoint.HasValue) { ArmBoundary(); return; }

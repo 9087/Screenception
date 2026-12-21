@@ -146,12 +146,17 @@ Exit
 - Double-tap Ctrl over the viewer picture or on the virtual display to switch at the
   matching position. This also works while dragging. The shortcut does nothing on the
   title bar, black bars or elsewhere on the desktop.
-- A mouse hook blocks direct entry from adjacent displays. With locking enabled,
+- A one-way mouse hook blocks direct entry from adjacent displays. It stays active when
+  the viewer is hidden or minimized, so the pointer cannot wander onto the invisible
+  virtual display. If the pointer is somehow found on the virtual display while not
+  captured, it is moved back to the nearest physical monitor. With locking enabled,
   capture is skipped if another application already confines the pointer.
 - You can keep a mouse button held while switching. The application being dragged controls
   the drop. Ctrl is not suppressed, so some applications may change drag behavior.
-- Hiding or minimizing the viewer releases capture. Hold **Ctrl+Alt+F12** while locked
-  for emergency release. Re-enable Mouse Capture in the tray menu to resume.
+- Hiding or minimizing the viewer releases capture and its pointer confinement, but the
+  barrier against direct entry remains active while Mouse Capture is enabled. Hold
+  **Ctrl+Alt+F12** while locked for emergency release. Re-enable Mouse Capture in the
+  tray menu to resume.
 - Keyboard focus follows Windows rules. Click an application on the virtual display to type there.
 
 ### Diagnostics

@@ -19,6 +19,7 @@ internal sealed class CursorBoundary : IDisposable
     private long _blocked;
     private volatile Boundary? _boundary;
     private long _heartbeat;
+    private int _lastX, _lastY, _hasLast;
 
     internal sealed record Boundary(int Left, int Top, int Right, int Bottom)
     {
@@ -27,12 +28,26 @@ internal sealed class CursorBoundary : IDisposable
 
     internal void SetBoundary(int left = 0, int top = 0, int right = 0, int bottom = 0)
     {
-        if (right <= left || bottom <= top) { _boundary = null; return; }
+        if (right <= left || bottom <= top)
+        {
+            if (_boundary != null)
+            {
+                _boundary = null;
+                Interlocked.Exchange(ref _hasLast, 0);
+            }
+            return;
+        }
         var old = _boundary;
         if (old == null || old.Left != left || old.Top != top || old.Right != right || old.Bottom != bottom)
+        {
             _boundary = new(left, top, right, bottom);
+            Interlocked.Exchange(ref _hasLast, 0);
+        }
         Interlocked.Exchange(ref _heartbeat, Environment.TickCount64);
     }
+
+    // 光标被程序挪动后调用：清掉“上一次位置”，让下一次移动按当前真实位置重新判断方向。
+    internal void ResetTracking() => Interlocked.Exchange(ref _hasLast, 0);
 
     internal bool Blocks(int x, int y, long now) => !_stopping &&
         _boundary is { } area && area.Contains(x, y) && now - Interlocked.Read(ref _heartbeat) < 250;
@@ -66,11 +81,25 @@ internal sealed class CursorBoundary : IDisposable
 
     private nint Observe(int code, nint message, nint data)
     {
-        if (code == 0 && message == 0x0200 && _boundary != null &&
-            Blocks(Marshal.ReadInt32(data), Marshal.ReadInt32(data, 4), Environment.TickCount64))
+        if (code == 0 && message == 0x0200)
         {
-            Interlocked.Increment(ref _blocked);
-            return 1;
+            var x = Marshal.ReadInt32(data);
+            var y = Marshal.ReadInt32(data, 4);
+            var now = Environment.TickCount64;
+            if (_boundary is { } area && Blocks(x, y, now))
+            {
+                // 只拦“从外进内”；已经在区域内的移动全部放行，保证光标能移出去，不会被冻在虚拟屏里。
+                var hadLast = Volatile.Read(ref _hasLast) != 0;
+                var lastInside = hadLast && area.Contains(Volatile.Read(ref _lastX), Volatile.Read(ref _lastY));
+                if (!lastInside)
+                {
+                    Interlocked.Increment(ref _blocked);
+                    return 1;
+                }
+            }
+            Volatile.Write(ref _lastX, x);
+            Volatile.Write(ref _lastY, y);
+            Volatile.Write(ref _hasLast, 1);
         }
         return CallNextHookEx(0, code, message, data);
     }
